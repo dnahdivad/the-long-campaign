@@ -117,6 +117,7 @@ function serveFront(res, soloHref) {
   });
 }
 function serveSolo(res) { fs.readFile(path.join(__dirname, 'dist', 'the-long-campaign-solo.html'), (err, data) => err ? notFound(res) : (res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', ...ROBOTS }), res.end(data))); }
+function serveScan(res) { fs.readFile(path.join(__dirname, 'public', 'scan.html'), (err, data) => err ? notFound(res) : (res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...ROBOTS }), res.end(data))); }
 const keyOk = k => !ORGANISER_KEY || k === ORGANISER_KEY;
 const server = http.createServer(async (req, res) => {
   try {
@@ -128,6 +129,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && !ORGANISER_KEY && (p === '/solo' || p === '/solo/')) return serveSolo(res);
     if (req.method === 'GET' && ORGANISER_KEY && (p === '/' + ORGANISER_KEY || p === '/' + ORGANISER_KEY + '/')) return serveFront(res, '/' + ORGANISER_KEY + '/solo');
     if (req.method === 'GET' && ORGANISER_KEY && p === '/' + ORGANISER_KEY + '/solo') return serveSolo(res);
+    // Scan First, the VR football scanning trainer (separate from the game; same hiding rules as the solo game)
+    if (req.method === 'GET' && !ORGANISER_KEY && (p === '/scan' || p === '/scan/')) return serveScan(res);
+    if (req.method === 'GET' && ORGANISER_KEY && (p === '/' + ORGANISER_KEY + '/scan' || p === '/' + ORGANISER_KEY + '/scan/')) return serveScan(res);
     // a player's or organiser's page: only for a link that really exists
     let pm = p.match(/^\/(play|admin)\/([\w.-]+)$/);
     if (req.method === 'GET' && pm) {

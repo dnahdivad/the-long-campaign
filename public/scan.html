@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scan First - two before one trainer</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1a10;color:#e8f0e8;font-family:system-ui,-apple-system,sans-serif;overflow:hidden}
+  #info{position:absolute;top:12px;left:12px;max-width:440px;background:rgba(0,0,0,.6);padding:12px 14px;border-radius:8px;font-size:14px;line-height:1.45;pointer-events:none}
+  #info h1{font-size:18px;margin:0 0 6px}
+  #info .small{opacity:.75;font-size:12px;margin-top:8px}
+  #hud{white-space:pre-wrap;margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,.2)}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="info">
+  <h1>Scan First</h1>
+  You're receiving with your back to goal. While the ball is with your teammate, check over both shoulders.
+  When the pass is played, point at your choice and pull the trigger <b>before the ball reaches you</b>.
+  <div class="small">Quest: tap "Enter VR". Trigger only, no thumbsticks. Hold the Meta button to recentre facing the passer.<br>
+  Desktop test: drag or arrow keys to look, click to choose, Space to start.</div>
+  <div id="hud"></div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ---------- setup ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8fc3e8);
+scene.fog = new THREE.Fog(0x8fc3e8, 70, 160);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 300);
+camera.position.set(0, 1.65, 0);
+const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x335533, 1.0));
+const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(20, 40, 10); scene.add(sun);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const v = (x, z) => new THREE.Vector3(x, 0, z);
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const clamp = THREE.MathUtils.clamp;
+const smooth = t => t * t * (3 - 2 * t);
+
+// ---------- pitch ----------
+const PZ = -10, GL = PZ + 52.5;
+{
+  const c = document.createElement('canvas'); c.width = 512; c.height = 1024;
+  const g = c.getContext('2d');
+  for (let i = 0; i < 16; i++) { g.fillStyle = i % 2 ? '#3f8f3a' : '#479c41'; g.fillRect(0, i * 64, 512, 64); }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const pitch = new THREE.Mesh(new THREE.PlaneGeometry(68, 105), new THREE.MeshLambertMaterial({ map: tex }));
+  pitch.rotation.x = -Math.PI / 2; pitch.position.z = PZ; scene.add(pitch);
+  const outer = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshLambertMaterial({ color: 0x2f6b2c }));
+  outer.rotation.x = -Math.PI / 2; outer.position.y = -0.02; scene.add(outer);
+
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const strip = (x, z, w, d) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), lineMat); m.rotation.x = -Math.PI / 2; m.position.set(x, 0.012, z); scene.add(m); };
+  strip(-34, PZ, 0.12, 105); strip(34, PZ, 0.12, 105);
+  strip(0, GL, 68, 0.12); strip(0, PZ - 52.5, 68, 0.12); strip(0, PZ, 68, 0.12);
+  const cc = new THREE.Mesh(new THREE.RingGeometry(9.09, 9.21, 64), lineMat); cc.rotation.x = -Math.PI / 2; cc.position.set(0, 0.012, PZ); scene.add(cc);
+  strip(0, GL - 16.5, 40.3, 0.12); strip(-20.15, GL - 8.25, 0.12, 16.5); strip(20.15, GL - 8.25, 0.12, 16.5);
+  strip(0, GL - 5.5, 18.3, 0.12); strip(-9.15, GL - 2.75, 0.12, 5.5); strip(9.15, GL - 2.75, 0.12, 5.5);
+  const postMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  for (const x of [-3.66, 3.66]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, 2.44, 8), postMat); p.position.set(x, 1.22, GL); scene.add(p); }
+  const bar = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, 7.32, 8), postMat); bar.rotation.z = Math.PI / 2; bar.position.set(0, 2.44, GL); scene.add(bar);
+}
+
+// ---------- players ----------
+const TEAM = 0x2f7bff, OPP = 0xe0392b;
+const skin = new THREE.MeshLambertMaterial({ color: 0xf0c8a0 });
+function makePlayer(color) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.9, 4, 8), new THREE.MeshLambertMaterial({ color }));
+  body.position.y = 0.75; g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 10), skin); head.position.y = 1.62; g.add(head);
+  scene.add(g); return g;
+}
+const PASSER = v(0, -16);
+const passer = makePlayer(TEAM); passer.position.copy(PASSER);
+const wingL = makePlayer(TEAM), wingR = makePlayer(TEAM);
+const defMeshes = []; for (let i = 0; i < 6; i++) { const m = makePlayer(OPP); m.visible = false; defMeshes.push(m); }
+const ball = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+scene.add(ball);
+const BALL_START = new THREE.Vector3(0, 0.11, -15.3), BALL_END = new THREE.Vector3(0, 0.11, -0.5);
+ball.position.copy(BALL_START);
+
+// ---------- text helpers ----------
+function wrap(g, text, maxW) {
+  const words = text.split(' '); const out = []; let line = '';
+  for (const w of words) { const t = line ? line + ' ' + w : w; if (g.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t; }
+  if (line) out.push(line); return out;
+}
+function labelSprite(text) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(0, 0, 512, 128);
+  g.font = 'bold 60px system-ui,sans-serif'; g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 256, 66);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true }));
+  s.renderOrder = 10; return s;
+}
+
+// board in front, above the passer's eyeline
+const boardCanvas = document.createElement('canvas'); boardCanvas.width = 1024; boardCanvas.height = 560;
+const bg = boardCanvas.getContext('2d');
+const boardTex = new THREE.CanvasTexture(boardCanvas); boardTex.colorSpace = THREE.SRGBColorSpace;
+const board = new THREE.Mesh(new THREE.PlaneGeometry(4, 2.19), new THREE.MeshBasicMaterial({ map: boardTex, transparent: true }));
+board.position.set(0, 3.5, -6); board.lookAt(0, 1.65, 0); scene.add(board);
+const hud = document.getElementById('hud');
+function drawBoard(title, lines, color = '#ffffff') {
+  bg.clearRect(0, 0, 1024, 560);
+  bg.fillStyle = 'rgba(10,22,14,0.82)'; bg.fillRect(0, 0, 1024, 560);
+  bg.fillStyle = color; bg.font = 'bold 62px system-ui,sans-serif'; bg.textBaseline = 'top';
+  bg.fillText(title, 36, 28);
+  bg.fillStyle = '#e8f0e8'; bg.font = '32px system-ui,sans-serif';
+  let y = 116;
+  for (const l of lines) for (const w of wrap(bg, l, 950)) { bg.fillText(w, 36, y); y += 42; }
+  boardTex.needsUpdate = true;
+  hud.textContent = title + '\n' + lines.join('\n');
+}
+
+// ---------- options (decision targets) ----------
+const OPTIONS = [
+  { id: 'turnL', name: 'TURN LEFT', weight: 1.0, tmin: 0.3, pos: v(-5, 6) },
+  { id: 'turnR', name: 'TURN RIGHT', weight: 1.0, tmin: 0.3, pos: v(5, 6) },
+  { id: 'set', name: 'SET BACK', weight: 0.75, tmin: 0.12, pos: PASSER.clone() },
+  { id: 'wideL', name: 'WIDE LEFT', weight: 0.9, tmin: 0.12, pos: v(-15, -3) },
+  { id: 'wideR', name: 'WIDE RIGHT', weight: 0.9, tmin: 0.12, pos: v(15, -3) },
+];
+const pickMeshes = [];
+for (const o of OPTIONS) {
+  o.ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 1.1, 32), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+  o.ring.rotation.x = -Math.PI / 2; scene.add(o.ring);
+  o.pickMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+  o.pickMesh.userData.opt = o; scene.add(o.pickMesh); pickMeshes.push(o.pickMesh);
+  o.label = labelSprite(o.name); scene.add(o.label);
+}
+function placeOptions() {
+  for (const o of OPTIONS) {
+    const d = Math.hypot(o.pos.x, o.pos.z);
+    o.ring.position.set(o.pos.x, 0.03, o.pos.z);
+    o.pickMesh.position.set(o.pos.x, 1, o.pos.z); o.pickMesh.scale.setScalar(Math.max(1.8, d * 0.15));
+    const s = Math.max(1.2, d * 0.13);
+    o.label.position.set(o.pos.x, o.id.startsWith('turn') ? 1.4 : 2.5, o.pos.z); o.label.scale.set(s, s / 4, 1);
+  }
+}
+function setOptionsVisible(on) { for (const o of OPTIONS) { o.ring.visible = on; o.label.visible = on; o.ring.material.color.set(0xffffff); o.ring.scale.setScalar(1); } }
+
+// ---------- scenario ----------
+function genScenario(level) {
+  const ds = [];
+  const wl = v(-rand(13, 18), rand(-7, 0)), wr = v(rand(13, 18), rand(-7, 0));
+  const type = pick(['left', 'right', 'left', 'right', 'tight', 'none']);
+  const ends = { left: v(-1.6, 1.9), right: v(1.6, 1.9), tight: v(rand(-.3, .3), 1.4), none: v(rand(-7, 7), rand(11, 15)) };
+  const pEnd = ends[type];
+  let pStart = pEnd.clone().add(v(rand(-1.5, 1.5), rand(3, 5))), t0 = 0, t1 = 0.8, sw = false;
+  if ((type === 'left' || type === 'right') && Math.random() < 0.2 + 0.3 * level) {
+    pStart = v(-pEnd.x * 1.3, pEnd.z + 0.8); t0 = 0.45; t1 = 0.85; sw = true; // late switch of shoulder
+  }
+  ds.push({ start: pStart, end: pEnd, t0, t1, role: 'presser' });
+  let cover = false;
+  if (Math.random() < 0.25 + 0.25 * level) {
+    const side = type === 'left' ? 1 : type === 'right' ? -1 : pick([-1, 1]);
+    const e = v(side * rand(4, 5.5), rand(5, 7.5));
+    ds.push({ start: e.clone().add(v(side * 2, 6)), end: e, t0: 0.1, t1: 0.9, role: 'cover' }); cover = true;
+  }
+  for (const w of [wl, wr]) {
+    const side = Math.sign(w.x);
+    if (Math.random() < 0.5) { const e = w.clone().add(v(-side * 1.1, 0.6)); ds.push({ start: e.clone().add(v(-side * 4, 3)), end: e, t0: 0, t1: 0.85, role: 'marker' }); }
+    else { const e = w.clone().add(v(-side * rand(5, 8), rand(5, 8))); ds.push({ start: e.clone().add(v(0, 2)), end: e, t0: 0, t1: 0.8, role: 'far' }); }
+  }
+  if (Math.random() < 0.35) { const e = PASSER.clone().add(v(rand(-0.6, 0.6), 1.7)); ds.push({ start: e.clone().add(v(rand(-4, 4), 3)), end: e, t0: 0, t1: 0.8, role: 'passer-marker' }); }
+  return { ds, wl, wr, type, sw, cover };
+}
+
+// how much clear space an option has (metres, capped at 4): nearest defender to the target or its lane
+function openness(o, ds) {
+  const A = v(0, 0), B = o.pos, AB = B.clone().sub(A), L2 = AB.lengthSq();
+  let m = 99;
+  for (const d of ds) {
+    const p = d.end;
+    const dp = p.distanceTo(B);
+    const t = clamp(p.clone().sub(A).dot(AB) / L2, o.tmin, 1);
+    const dl = p.distanceTo(A.clone().addScaledVector(AB, t));
+    m = Math.min(m, dp, dl * 1.4);
+  }
+  return Math.min(m, 4);
+}
+
+// ---------- audio / haptics ----------
+let actx = null;
+function ensureAudio() { try { if (!actx) actx = new AudioContext(); if (actx.state === 'suspended') actx.resume(); } catch (e) {} }
+function thud(f0 = 140, vol = 0.6) {
+  if (!actx) return;
+  const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.15);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+  o.connect(g).connect(actx.destination); o.start(t); o.stop(t + 0.22);
+}
+function buzz(c) { try { c?.userData?.src?.gamepad?.hapticActuators?.[0]?.pulse(0.6, 60); } catch (e) {} }
+
+// ---------- input ----------
+const raycaster = new THREE.Raycaster();
+const tmpM = new THREE.Matrix4(), tmpV = new THREE.Vector3(), tmpO = new THREE.Vector3(), tmpD = new THREE.Vector3();
+const controllers = [];
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  c.addEventListener('connected', e => { c.userData.src = e.data; });
+  c.addEventListener('selectstart', () => onSelect(c));
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0xffffff }));
+  line.scale.z = 25; c.add(line);
+  rig.add(c); controllers.push(c);
+}
+function controllerRay(c) {
+  tmpM.identity().extractRotation(c.matrixWorld);
+  tmpO.setFromMatrixPosition(c.matrixWorld);
+  tmpD.set(0, 0, -1).applyMatrix4(tmpM);
+  raycaster.set(tmpO, tmpD);
+}
+function hitOption() { const h = raycaster.intersectObjects(pickMeshes, false); return h.length ? h[0].object.userData.opt : null; }
+
+// desktop fallback
+let yaw = 0, pitchA = 0, dragging = false, moved = 0, lx = 0, ly = 0;
+const mouse = new THREE.Vector2(), keys = {};
+renderer.domElement.addEventListener('pointerdown', e => { dragging = true; moved = 0; lx = e.clientX; ly = e.clientY; });
+addEventListener('pointermove', e => {
+  mouse.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  if (!dragging) return;
+  const dx = e.clientX - lx, dy = e.clientY - ly; moved += Math.abs(dx) + Math.abs(dy); lx = e.clientX; ly = e.clientY;
+  yaw -= dx * 0.005; pitchA = clamp(pitchA - dy * 0.005, -1.2, 1.2);
+});
+addEventListener('pointerup', () => { if (dragging && moved < 6) onSelect(null); dragging = false; });
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') { e.preventDefault(); onSelect(null, true); } });
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ---------- game state ----------
+const REPS = 10;
+let state = 'idle', scen = null, R = null, repStart = 0, passAt = 0, arrivalAt = 0;
+let scans = 0, sides = new Set(), looking = false, lastLook = -1, decided = null, decisionAt = 0;
+let results = [], anim = null;
+const clock = new THREE.Clock();
+let best = null; try { best = JSON.parse(localStorage.getItem('scanfirst-best')); } catch (e) {}
+
+function onSelect(c, startOnly = false) {
+  ensureAudio();
+  const now = clock.getElapsedTime();
+  if (state === 'final-wait') { showSummary(); return; }
+  if (state === 'result' || state === 'result-final') return;
+  if (state === 'idle' || state === 'summary') { if (state === 'summary') results = []; startRep(now); return; }
+  if (startOnly) return;
+  if ((state === 'flight' || state === 'late') && !decided) {
+    if (c) controllerRay(c); else raycaster.setFromCamera(mouse, camera);
+    const o = hitOption();
+    if (!o) return;
+    decided = o; decisionAt = now; buzz(c); thud(400, 0.25);
+    o.ring.material.color.set(0xffc533);
+    if (state === 'late') finish(now);
+  }
+}
+
+function startRep(now) {
+  const i = results.length, level = i / (REPS - 1);
+  R = { scanT: 4.0 - 1.5 * level, flightT: 1.5 - 0.4 * level };
+  scen = genScenario(level);
+  wingL.position.copy(scen.wl); wingR.position.copy(scen.wr);
+  OPTIONS[3].pos.copy(scen.wl); OPTIONS[4].pos.copy(scen.wr); placeOptions();
+  defMeshes.forEach((m, k) => { const d = scen.ds[k]; m.visible = !!d; if (d) m.position.copy(d.start); });
+  ball.position.copy(BALL_START);
+  scans = 0; sides = new Set(); looking = false; lastLook = -1; decided = null; anim = null;
+  setOptionsVisible(false);
+  state = 'scan'; repStart = now;
+  drawBoard(`Rep ${i + 1}/${REPS} - SCAN`, ['Ball is with your teammate. Look over both shoulders.']);
+}
+
+function trackScan(now) {
+  if (decided) return;
+  camera.getWorldDirection(tmpV);
+  const y = Math.atan2(tmpV.x, -tmpV.z); // 0 = facing the passer, negative = left
+  if (!looking && Math.abs(y) > 1.2) { looking = true; scans++; sides.add(y < 0 ? 'L' : 'R'); }
+  else if (looking && Math.abs(y) < 0.7) looking = false;
+  if (looking) lastLook = now;
+}
+
+function finish(now) {
+  const vals = OPTIONS.map(o => openness(o, scen.ds) * o.weight);
+  const opens = OPTIONS.map(o => openness(o, scen.ds));
+  let bi = 0; vals.forEach((x, i) => { if (x > vals[bi]) bi = i; });
+  const ci = decided ? OPTIONS.indexOf(decided) : -1;
+  const dec = ci < 0 ? 0 : 100 * Math.pow(vals[ci] / Math.max(vals[bi], 0.01), 2);
+  const late = decided ? decisionAt - arrivalAt : Infinity;
+  const timing = !decided ? 0 : late <= 0 ? 100 : Math.max(0, 100 * (1 - late / 0.8));
+  const ref = decided ? Math.min(decisionAt, arrivalAt) : arrivalAt;
+  const fresh = lastLook > 0 && ref - lastLook <= 1.5;
+  const scanScore = Math.min(scans, 3) / 3 * 50 + (sides.size === 2 ? 25 : 0) + (fresh ? 25 : 0);
+  const total = Math.round(0.5 * dec + 0.3 * scanScore + 0.2 * timing);
+  results.push({ total, dec, scanScore, timing, scans, both: sides.size === 2, fresh, early: decided && late <= 0 });
+
+  // world feedback
+  OPTIONS.forEach((o, i) => o.ring.material.color.set(i === bi ? 0x33dd55 : i === ci ? 0xffc533 : 0x666666));
+  OPTIONS[bi].ring.scale.setScalar(1.3);
+  const presser = scen.ds[0].end;
+  anim = { from: ball.position.clone(), to: decided ? new THREE.Vector3(decided.pos.x, 0.11, decided.pos.z) : new THREE.Vector3(presser.x, 0.11, presser.z), start: now };
+
+  const rating = total >= 85 ? 'Elite' : total >= 70 ? 'Good' : total >= 50 ? 'Average' : 'Caught out';
+  const col = total >= 85 ? '#5df08a' : total >= 70 ? '#c8f05d' : total >= 50 ? '#f0c85d' : '#f07a5d';
+  const pDesc = { left: 'Presser on your left shoulder', right: 'Presser on your right shoulder', tight: 'Presser tight behind you', none: 'No one close behind you' }[scen.type] + (scen.sw ? ' (he switched sides late)' : '') + (scen.cover ? ', with cover in behind' : '') + '.';
+  const bestO = OPTIONS[bi];
+  const why = `${pDesc} ${bestO.name} had ${opens[bi].toFixed(1)}m clear` + (ci >= 0 && ci !== bi ? `; ${decided.name} had ${opens[ci].toFixed(1)}m.` : '.');
+  const lines = [
+    `Decision: ${decided ? decided.name : 'none, ball lost'} (${dec | 0})   Best: ${bestO.name}`,
+    why,
+    `Scans: ${scans}   Shoulders: ${sides.size === 2 ? 'both' : sides.size ? (sides.has('L') ? 'left only' : 'right only') : 'none'}   Last look: ${fresh ? 'fresh' : 'stale'} (${scanScore | 0})`,
+    `Timing: ${!decided ? 'no decision' : late <= 0 ? 'decided before it arrived' : `${late.toFixed(2)}s late`} (${timing | 0})`,
+  ];
+  if (results.length >= REPS) { state = 'result-final'; drawBoard(`${total} - ${rating}`, [...lines, 'Pull trigger for session summary'], col); }
+  else { state = 'result'; drawBoard(`${total} - ${rating}`, [...lines, `Rep ${results.length}/${REPS} - pull trigger for next`], col); }
+}
+
+function showSummary() {
+  const n = results.length, avg = k => results.reduce((s, r) => s + r[k], 0) / n, pct = k => Math.round(results.filter(r => r[k]).length / n * 100);
+  const score = Math.round(avg('total'));
+  let pb = '';
+  if (!best || score > best) { best = score; pb = ' - new personal best'; try { localStorage.setItem('scanfirst-best', JSON.stringify(best)); } catch (e) {} }
+  drawBoard(`Session: ${score}${pb}`, [
+    `Decision quality: ${Math.round(avg('dec'))}   Scanning: ${Math.round(avg('scanScore'))}   Timing: ${Math.round(avg('timing'))}`,
+    `Scans per rep: ${avg('scans').toFixed(1)}   Both shoulders: ${pct('both')}%   Fresh last look: ${pct('fresh')}%`,
+    `Decided before the ball arrived: ${pct('early')}%`,
+    `Personal best: ${best}`,
+    'Pull trigger to start a new session',
+  ], '#9fd8ff');
+  state = 'summary';
+}
+
+// ---------- loop ----------
+let lastT = 0;
+renderer.setAnimationLoop(() => {
+  const now = clock.getElapsedTime(), dt = Math.min(0.05, now - lastT); lastT = now;
+  if (!renderer.xr.isPresenting) {
+    if (keys.ArrowLeft) yaw += dt * 2.5; if (keys.ArrowRight) yaw -= dt * 2.5;
+    camera.rotation.set(pitchA, yaw, 0, 'YXZ');
+  }
+  if (state === 'scan' || state === 'flight' || state === 'late') trackScan(now);
+
+  if (state === 'scan') {
+    const p = (now - repStart) / R.scanT;
+    scen.ds.forEach((d, k) => { const q = smooth(clamp((p - d.t0) / (d.t1 - d.t0), 0, 1)); defMeshes[k].position.lerpVectors(d.start, d.end, q); });
+    if (p >= 1) {
+      state = 'flight'; passAt = now; arrivalAt = now + R.flightT; thud();
+      setOptionsVisible(true);
+      drawBoard('DECIDE', ['Point at your option and pull the trigger before the ball reaches you.'], '#ffd75d');
+    }
+  } else if (state === 'flight') {
+    const f = Math.min(1, (now - passAt) / R.flightT);
+    ball.position.lerpVectors(BALL_START, BALL_END, f);
+    if (f >= 1) { thud(220, 0.3); if (decided) finish(now); else state = 'late'; }
+  } else if (state === 'late') {
+    if (now - arrivalAt > 0.8) finish(now);
+  }
+  if (anim) { const f = Math.min(1, (now - anim.start) / 0.9); ball.position.lerpVectors(anim.from, anim.to, smooth(f)); if (f >= 1) anim = null; }
+  if (state === 'result' || state === 'result-final') { if (!anim) state = state === 'result' ? 'idle' : 'final-wait'; }
+
+  // hover highlight
+  if (state === 'flight' || state === 'late') {
+    let hov = null;
+    if (renderer.xr.isPresenting) { for (const c of controllers) { controllerRay(c); hov = hitOption() || hov; } }
+    else { raycaster.setFromCamera(mouse, camera); hov = hitOption(); }
+    for (const o of OPTIONS) if (o !== decided) o.ring.scale.setScalar(o === hov ? 1.35 : 1);
+  }
+  renderer.render(scene, camera);
+});
+
+placeOptions(); setOptionsVisible(false);
+drawBoard('SCAN FIRST', [
+  'You receive with your back to goal. While your teammate has the ball, check over both shoulders.',
+  'When the pass is played, point at TURN LEFT / TURN RIGHT / SET BACK / WIDE and pull the trigger before the ball reaches you.',
+  'Rated on: decision, scanning (how often, both sides, a fresh last look), and timing.',
+  best ? `Personal best: ${best}. Pull trigger to start.` : 'Pull trigger to start.',
+]);
+</script>
+</body>
+</html>
