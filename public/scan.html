@@ -21,7 +21,7 @@
 <body>
 <div id="info">
   <h1>Scan First</h1>
-  Football scanning drills. Pick a drill from the three panels, then: look around while the ball is away from you,
+  Football scanning drills. Pick a drill from the panels, then: look around while the ball is away from you,
   and when the pass is played, point at your choice and pull the trigger before the ball arrives.
   <div class="small">Quest: tap "Enter VR". Trigger only, no thumbsticks. Hold the Meta button to recentre facing the ball.<br>
   Desktop test: drag or arrow keys to look, click to choose, Space to start a rep.</div>
@@ -132,7 +132,7 @@ const boardCanvas = document.createElement('canvas'); boardCanvas.width = 1024; 
 const bg = boardCanvas.getContext('2d');
 const boardTex = new THREE.CanvasTexture(boardCanvas); boardTex.colorSpace = THREE.SRGBColorSpace;
 const board = new THREE.Mesh(new THREE.PlaneGeometry(4, 2.19), new THREE.MeshBasicMaterial({ map: boardTex, transparent: true }));
-board.position.set(0, 3.5, -6); board.lookAt(0, 1.65, 0); scene.add(board);
+board.position.set(0, 3.9, -6); board.lookAt(0, 1.65, 0); scene.add(board);
 const hud = document.getElementById('hud');
 function drawBoard(title, lines, color = '#ffffff') {
   bg.clearRect(0, 0, 1024, 560);
@@ -330,12 +330,163 @@ function genBlindSide(level) {
   };
 }
 
+// ---------- a jointed player for Read the Pass ----------
+function makeFigure(color) {
+  const kit = new THREE.MeshLambertMaterial({ color }), dark = new THREE.MeshLambertMaterial({ color: 0x1d1d1d }), white = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const root = new THREE.Group();
+  const pelvis = new THREE.Group(); pelvis.position.y = 0.95; root.add(pelvis);
+  pelvis.add(new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.2, 0.22), dark));
+  const torso = new THREE.Group(); torso.position.y = 0.1; pelvis.add(torso);
+  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.56, 0.24), kit); chest.position.y = 0.3; torso.add(chest);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.42, 0.02), white); stripe.position.set(0, 0.3, 0.125); torso.add(stripe); // shows which way the chest faces
+  const head = new THREE.Group(); head.position.y = 0.6; torso.add(head);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.12, 14, 12), skin); skull.position.y = 0.12; head.add(skull);
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.127, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), dark); hair.position.set(0, 0.13, -0.015); hair.rotation.x = -0.35; head.add(hair);
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.07), skin); nose.position.set(0, 0.11, 0.12); head.add(nose);
+  const arms = [-1, 1].map(sd => { const sh = new THREE.Group(); sh.position.set(sd * 0.28, 0.54, 0); torso.add(sh); const a = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.045, 0.6, 8), skin); a.position.y = -0.3; sh.add(a); return sh; });
+  const legs = [-1, 1].map(sd => {
+    const hip = new THREE.Group(); hip.position.set(sd * 0.1, -0.06, 0); pelvis.add(hip);
+    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.065, 0.44, 8), dark); thigh.position.y = -0.22; hip.add(thigh);
+    const knee = new THREE.Group(); knee.position.y = -0.44; hip.add(knee);
+    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.4, 8), kit); shin.position.y = -0.2; knee.add(shin);
+    const ankle = new THREE.Group(); ankle.position.y = -0.4; knee.add(ankle);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.27), dark); foot.position.set(0, -0.035, 0.07); ankle.add(foot);
+    return { hip, knee, ankle };
+  });
+  root.visible = false; scene.add(root);
+  return { root, pelvis, torso, head, arms, legs };
+}
+const fig = makeFigure(OPP);
+const lerpA = (a, b, t) => a + (b - a) * t;
+const seg = (u, a, b) => smooth(clamp((u - a) / (b - a), 0, 1)); // 0..1 between times a and b
+
+// pose the passer at time u (seconds relative to contact; contact = 0)
+function posePasser(P, u) {
+  const F = fig, ks = P.foot; // kicking side: +1 right foot, -1 left foot (his own left/right)
+  const plantI = ks > 0 ? 0 : 1, kickI = ks > 0 ? 1 : 0;
+  const hipT = seg(u, -0.75, -0.2);
+  const pelvisYaw = lerpA(0, P.hipAim * 0.7, hipT);
+  F.pelvis.rotation.y = pelvisYaw;
+  F.torso.rotation.y = lerpA(0, P.hipAim * 0.3, hipT);
+  F.torso.rotation.x = lerpA(0, 0.12, seg(u, -0.4, 0)); // lean over the ball
+  const bodyYaw = pelvisYaw + F.torso.rotation.y;
+  const look = seg(u, -1.0, -0.65), down = seg(u, -0.35, -0.05);
+  F.head.rotation.y = lerpA(0, P.headAim, look) * (1 - 0.6 * down) - bodyYaw * look;
+  F.head.rotation.x = lerpA(0, 0.45, down);
+  // plant leg: steps beside the ball, foot turns to point where the pass is going
+  const L = F.legs[plantI], step = seg(u, -0.45, -0.25);
+  L.hip.rotation.y = lerpA(0, P.plantAim, step) - pelvisYaw;
+  L.hip.rotation.x = lerpA(0, -0.3, step) - 0.25 * Math.sin(Math.PI * step);
+  L.knee.rotation.x = 0.2 * step + 0.5 * Math.sin(Math.PI * step);
+  L.ankle.rotation.x = 0;
+  // kicking leg: back-swing, swing through along the pass line, inside of the foot turned out
+  const K = F.legs[kickI];
+  const back = seg(u, -0.4, -0.12), fwd = seg(u, -0.12, 0), thru = seg(u, 0, 0.25);
+  K.hip.rotation.y = lerpA(0, P.swingAim, seg(u, -0.5, -0.15)) - pelvisYaw;
+  K.hip.rotation.x = lerpA(lerpA(lerpA(0, 0.7, back), -0.35, fwd), -0.75, thru);
+  K.knee.rotation.x = lerpA(lerpA(0, 1.25, back), 0.1, fwd);
+  K.ankle.rotation.y = ks * 1.1 * seg(u, -0.5, -0.2);
+  // arms out for balance
+  F.arms[0].rotation.z = -0.15 - 0.45 * hipT; F.arms[1].rotation.z = 0.15 + 0.45 * hipT;
+  F.arms[plantI].rotation.x = -0.4 * back; F.arms[kickI].rotation.x = 0.3 * back;
+}
+
+const TARGET_NAMES = ['WIDE LEFT', 'INSIDE LEFT', 'INSIDE RIGHT', 'WIDE RIGHT'];
+const RP_PASSER = v(0, -6.5);
+const RP = {
+  phase: null,
+  start(now, level) {
+    const occs = [0, 0, 0.05, 0.08, 0.1, 0.12, 0.15, 0.18, 0.22, 0.26];
+    this.occ = occs[Math.min(results.length, occs.length - 1)];
+    // the receivers, from your point of view (x < 0 is your left)
+    this.targets = [v(-6.5 + rand(-0.7, 0.7), -3.6 + rand(-0.7, 0.7)), v(-2.6 + rand(-0.4, 0.4), -3.6 + rand(-0.7, 0.5)), v(2.6 + rand(-0.4, 0.4), -3.6 + rand(-0.7, 0.5)), v(6.5 + rand(-0.7, 0.7), -3.6 + rand(-0.7, 0.7))];
+    const ang = this.targets.map(t => Math.atan2(t.x - RP_PASSER.x, t.z - RP_PASSER.z));
+    this.trueI = Math.floor(Math.random() * 4);
+    const other = [0, 1, 2, 3].filter(i => i !== this.trueI);
+    this.decoyI = Math.random() < 0.7 ? pick(other.filter(i => (i < 2) !== (this.trueI < 2))) : pick(other); // usually the other side
+    const types = ['honest'];
+    if (level > 0.15) types.push('nolook');
+    if (level > 0.35 && this.occ <= 0.15) types.push('hipfake');
+    this.type = Math.random() < 0.45 - 0.3 * level ? 'honest' : pick(types);
+    const T = ang[this.trueI], D = ang[this.decoyI];
+    this.P = {
+      foot: pick([1, 1, -1]),
+      plantAim: T * 0.85, swingAim: T * 0.9,
+      hipAim: this.type === 'hipfake' ? D : T,
+      headAim: this.type === 'honest' ? T : D,
+    };
+    this.Tc = rand(2.2, 3.0);
+    pool.forEach(p => p.visible = false);
+    this.targets.forEach((t, i) => { const p = pool[i]; p.visible = true; p.userData.mat.color.set(OPP); p.position.copy(t); });
+    setupOptions(this.targets.map((t, i) => ({ name: TARGET_NAMES[i], pos: t.clone() })));
+    setOptionsVisible(true);
+    fig.root.position.copy(RP_PASSER); fig.root.rotation.y = 0; fig.root.visible = true; posePasser(this.P, -5);
+    this.ballHome = new THREE.Vector3(RP_PASSER.x, 0.11, RP_PASSER.z + 0.38);
+    ball.visible = true; ball.position.copy(this.ballHome);
+    this.t0 = now; this.phase = 'watch'; this.pick = -1;
+    drawBoard(`Read the Pass - rep ${results.length + 1}/${REPS}`, ['Watch him shape to pass. The picture cuts out' + (this.occ ? ` ${Math.round(this.occ * 1000)} ms before he strikes it.` : ' as he strikes it.'), 'Point at where it went.']);
+  },
+  update(now) {
+    const u = now - this.t0 - this.Tc;
+    if (this.phase === 'watch') {
+      posePasser(this.P, u);
+      if (u >= -this.occ) { this.phase = 'decide'; this.blackAt = now; fig.root.visible = false; ball.visible = false; drawBoard('WHERE DID IT GO?', ['Point at the receiver and pull the trigger.'], '#ffd75d'); }
+    } else if (this.phase === 'decide') {
+      if (now - this.blackAt > 2.5) this.resolve(-1, now);
+    } else if (this.phase === 'reveal') {
+      const r = now - this.revealAt, uu = -this.occ + r;
+      posePasser(this.P, Math.min(uu, 0.4));
+      if (uu > 0) { const f = Math.min(1, uu / 0.6); const tgt = this.targets[this.trueI]; ball.position.lerpVectors(this.ballHome, new THREE.Vector3(tgt.x, 0.11, tgt.z), f); }
+      if (uu > 0.9) { this.phase = null; state = results.length >= REPS ? 'final-wait' : 'idle'; }
+    }
+  },
+  select(i, now) { if (this.phase === 'decide') { buzz(null); thud(400, 0.25); this.resolve(i, now); } },
+  resolve(i, now) {
+    const dt = i < 0 ? null : now - this.blackAt;
+    const correct = i === this.trueI;
+    const near = i >= 0 && !correct && Math.abs(i - this.trueI) === 1 && (i < 2) === (this.trueI < 2);
+    const acc = correct ? 100 : near ? 30 : 0;
+    const speed = dt == null ? 0 : clamp((2.2 - dt) / 1.6, 0, 1) * 100;
+    const total = i < 0 ? 0 : Math.round(0.75 * acc + 0.25 * speed);
+    results.push({ total, acc, speed, dt, correct, type: this.type, occ: this.occ });
+    optVis.forEach((ov, k) => { if (ov.opt) ov.ring.material.color.set(k === this.trueI ? 0x33dd55 : k === i ? 0xffc533 : 0x666666); });
+    optVis[this.trueI].ring.scale.setScalar(1.3);
+    fig.root.visible = true; ball.visible = true; ball.position.copy(this.ballHome);
+    this.phase = 'reveal'; this.revealAt = now;
+    const T = TARGET_NAMES[this.trueI], D = TARGET_NAMES[this.decoyI];
+    const cue = {
+      honest: 'No disguise: hips, chest, head and standing foot all pointed the same way.',
+      nolook: `No-look: his head went to ${D}, but his hips and standing foot were on ${T}.`,
+      hipfake: `Body feint: hips and chest opened to ${D}; the standing foot and the swing went to ${T}.`,
+    }[this.type];
+    const rating = total >= 85 ? 'Elite' : total >= 70 ? 'Good' : total >= 50 ? 'Average' : 'Caught out';
+    const col = total >= 85 ? '#5df08a' : total >= 70 ? '#c8f05d' : total >= 50 ? '#f0c85d' : '#f07a5d';
+    drawBoard(`${total} - ${rating}`, [
+      `It went ${T}. You said: ${i < 0 ? 'nothing' : TARGET_NAMES[i]}${near ? ' (right side, wrong man)' : ''}.`,
+      cue,
+      `Cut-out: ${this.occ ? Math.round(this.occ * 1000) + ' ms before contact' : 'at contact'}.   Your call: ${dt == null ? 'none' : dt.toFixed(2) + 's'}`,
+      results.length >= REPS ? 'Watch the replay, then pull trigger for the summary' : 'Watch the replay, then pull trigger for the next rep',
+    ], col);
+  },
+  summary() {
+    const n = results.length, pct = arr => arr.length ? Math.round(arr.filter(r => r.correct).length / arr.length * 100) + '%' : '-';
+    const by = t => results.filter(r => r.type === t);
+    const timed = results.filter(r => r.dt != null);
+    return [
+      `Right receiver: ${pct(results)}   Average call: ${timed.length ? (timed.reduce((a, r) => a + r.dt, 0) / timed.length).toFixed(2) + 's' : '-'}`,
+      `No disguise: ${pct(by('honest'))}   No-look: ${pct(by('nolook'))}   Body feint: ${pct(by('hipfake'))}`,
+      `Early cut-outs (over 100 ms): ${pct(results.filter(r => r.occ > 0.1))}`,
+    ];
+  },
+};
+
 const MODES = {
   cards: { title: 'Cards', blurb: 'Warm-up. Coaches behind you flash cards. Turn to the green one; no green, set it back. Cards go blank at the pass.', gen: genCards, scanT: l => 4.5 - 1.5 * l, flightT: l => 1.3 - 0.3 * l },
   scanfirst: { title: 'Scan First', blurb: 'Receive with your back to goal. Read the defenders behind you: turn, set back or go wide.', gen: genScanFirst, scanT: l => 4.0 - 1.5 * l, flightT: l => 1.5 - 0.4 * l },
+  readpass: { title: 'Read the Pass', blurb: 'He shapes to pass and the picture cuts out before contact. Read hips, head and standing foot: where did it go?', custom: RP },
   blindside: { title: 'Blind Side', blurb: 'You are a centre-back. Check for runners spinning in behind. Track the free one, or step up.', gen: genBlindSide, scanT: l => 4.2 - 1.4 * l, flightT: l => 1.7 - 0.4 * l },
 };
-const MODE_KEYS = ['cards', 'scanfirst', 'blindside'];
+const MODE_KEYS = ['cards', 'scanfirst', 'blindside', 'readpass'];
 const bestOf = k => { try { return JSON.parse(localStorage.getItem('scanfirst-best-' + k)); } catch (e) { return null; } };
 
 // ---------- drill menu panels ----------
@@ -343,7 +494,7 @@ const menuPanels = MODE_KEYS.map((k, i) => {
   const c = document.createElement('canvas'); c.width = 512; c.height = 384;
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
   const m = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.125), new THREE.MeshBasicMaterial({ map: tex, transparent: true }));
-  m.position.set(-1.7 + 1.7 * i, 1.45, -3.2); m.lookAt(0, 1.6, 0);
+  m.position.set(i % 2 ? 0.82 : -0.82, i < 2 ? 1.95 : 0.75, -3.0); m.lookAt(0, 1.6, 0);
   m.userData = { mode: k, canvas: c, tex, hover: false };
   scene.add(m); return m;
 });
@@ -360,7 +511,7 @@ function drawPanel(m) {
 }
 function showMenu() {
   state = 'menu'; mode = null;
-  pool.forEach(p => p.visible = false); cards.forEach(c => c.visible = false);
+  pool.forEach(p => p.visible = false); cards.forEach(c => c.visible = false); fig.root.visible = false; ball.visible = true;
   setupOptions([]); ball.position.copy(BALL_AT_PASSER); pool[0].visible = true; pool[0].userData.mat.color.set(TEAM); pool[0].position.copy(PASSER);
   menuPanels.forEach(m => { m.visible = true; m.userData.hover = false; drawPanel(m); });
   drawBoard('SCAN FIRST - DRILLS', ['Point at a drill and pull the trigger.', '10 reps per session, getting faster as you go.', 'Rated on decision, scanning (how often, both shoulders, a fresh last look) and timing.']);
@@ -437,6 +588,7 @@ function onSelect(c, keyOnly = false) {
   if (state === 'summary') { showMenu(); return; }
   if (state === 'result' || state === 'result-final') return;
   if (state === 'idle') { startRep(now); return; }
+  if (state === 'custom') { if (!keyOnly && RP.phase === 'decide') { aim(c); const i = hitOption(); if (i >= 0) { buzz(c); MODES[mode].custom.select(i, now); } } return; }
   if (keyOnly) return;
   if ((state === 'flight' || state === 'late') && decided < 0) {
     aim(c); const i = hitOption(); if (i < 0) return;
@@ -449,6 +601,8 @@ function onSelect(c, keyOnly = false) {
 function startRep(now) {
   fixHeight();
   const level = results.length / (REPS - 1), M = MODES[mode];
+  fig.root.visible = false; ball.visible = true;
+  if (M.custom) { cards.forEach(c => c.visible = false); anim = null; M.custom.start(now, level); state = 'custom'; return; }
   R = { scanT: M.scanT(level), flightT: M.flightT(level) };
   pool.forEach(p => p.visible = false); cards.forEach(c => c.visible = false);
   scen = M.gen(level);
@@ -504,6 +658,7 @@ function showSummary() {
   const score = Math.round(avg('total'));
   let b = bestOf(mode), pb = '';
   if (b == null || score > b) { b = score; pb = ' - new best'; try { localStorage.setItem('scanfirst-best-' + mode, JSON.stringify(b)); } catch (e) {} }
+  if (MODES[mode].custom) { drawBoard(`${MODES[mode].title}: ${score}${pb}`, [...MODES[mode].custom.summary(), `Best for this drill: ${b}`, 'Pull trigger to go back to the drill menu'], '#9fd8ff'); state = 'summary'; return; }
   drawBoard(`${MODES[mode].title}: ${score}${pb}`, [
     `Decision quality: ${Math.round(avg('dec'))}   Scanning: ${Math.round(avg('scanScore'))}   Timing: ${Math.round(avg('timing'))}`,
     `Scans per rep: ${avg('scans').toFixed(1)}   Both shoulders: ${pct('both')}%   Fresh last look: ${pct('fresh')}%`,
@@ -525,6 +680,7 @@ renderer.setAnimationLoop(() => {
   }
   if (state === 'scan' || state === 'flight' || state === 'late') trackScan(now);
 
+  if (state === 'custom') MODES[mode].custom.update(now);
   if (state === 'scan') {
     const p = Math.min(1, (now - repStart) / R.scanT);
     scen.actors.forEach((a, k) => { if (a.t1 == null) return; const q = smooth(clamp((p - a.t0) / (a.t1 - a.t0), 0, 1)); pool[k].position.lerpVectors(a.start, a.end, q); });
@@ -548,7 +704,7 @@ renderer.setAnimationLoop(() => {
   if ((state === 'result' || state === 'result-final') && !anim) state = state === 'result' ? 'idle' : 'final-wait';
 
   // hover highlights
-  if (state === 'flight' || state === 'late' || state === 'menu') {
+  if (state === 'flight' || state === 'late' || state === 'menu' || (state === 'custom' && RP.phase === 'decide')) {
     let hov = -1, hp = null;
     const test = () => { if (state === 'menu') hp = hitPanel() || hp; else { const i = hitOption(); if (i >= 0) hov = i; } };
     if (renderer.xr.isPresenting) { for (const c of controllers) { controllerRay(c); test(); } }
