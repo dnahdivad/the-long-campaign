@@ -278,7 +278,19 @@ function onSelect(c, startOnly = false) {
   }
 }
 
+// If the headset has lost its floor height, eyes end up at ground level. Lift the world view to standing height.
+const EYE = 1.65;
+function fixHeight() {
+  if (!renderer.xr.isPresenting) return;
+  const xrCam = renderer.xr.getCamera();
+  const headY = xrCam.position.y - rig.position.y; // head height the headset reports
+  if (headY < 1.2 || headY > 2.2) rig.position.y = EYE - headY; else rig.position.y = 0;
+}
+renderer.xr.addEventListener('sessionstart', () => { setTimeout(fixHeight, 500); setTimeout(fixHeight, 1500); });
+renderer.xr.addEventListener('sessionend', () => { rig.position.y = 0; });
+
 function startRep(now) {
+  fixHeight();
   const i = results.length, level = i / (REPS - 1);
   R = { scanT: 4.0 - 1.5 * level, flightT: 1.5 - 0.4 * level };
   scen = genScenario(level);
