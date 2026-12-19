@@ -282,8 +282,7 @@ function onSelect(c, startOnly = false) {
 const EYE = 1.65;
 function fixHeight() {
   if (!renderer.xr.isPresenting) return;
-  const xrCam = renderer.xr.getCamera();
-  const headY = xrCam.position.y - rig.position.y; // head height the headset reports
+  const headY = camera.position.y; // head height the headset reports, relative to its floor
   if (headY < 1.2 || headY > 2.2) rig.position.y = EYE - headY; else rig.position.y = 0;
 }
 renderer.xr.addEventListener('sessionstart', () => { setTimeout(fixHeight, 500); setTimeout(fixHeight, 1500); });
