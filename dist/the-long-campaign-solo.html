@@ -268,7 +268,7 @@ const GOALS = {
   towns: { text: 'Hold at least {n} towns at the end of the war.', vp: 4 },
   kills: { text: 'Destroy {n} enemy units during the war.', vp: 4 },
   hq: { text: 'Never let your headquarters fall.', vp: 3 },
-  raider: { text: 'Break {n} enemy railway hexes with cavalry raids.', vp: 3 },
+  raider: { text: 'Break {n} railway hexes in another army\'s country with cavalry raids.', vp: 3 },
   enemyhq: { text: 'Hold another army\'s headquarters at the end.', vp: 5 },
   army: { text: 'Field the largest army at the end of the war.', vp: 3 },
   far: { text: 'Hold a town on the far side of the map at the end.', vp: 3 }
@@ -607,12 +607,14 @@ E.newGame = function (opts) {
   // secret goals
   const gl = Object.keys(GOALS); for (let i = gl.length - 1; i > 0; i--) { const j = Math.floor(SR() * (i + 1)); [gl[i], gl[j]] = [gl[j], gl[i]]; }
   const allTowns = towns.length;
-  seats.forEach((s, i) => { const id = gl[i % gl.length]; const nn = id === 'towns' ? Math.max(4, Math.round(allTowns / n * 1.3)) : id === 'kills' ? 6 : id === 'raider' ? 5 : 0; s.goal = { id, n: nn, text: GOALS[id].text.replace('{n}', nn), vp: GOALS[id].vp }; });
+  seats.forEach((s, i) => { const id = gl[i % gl.length]; const nn = id === 'towns' ? Math.max(4, Math.round(allTowns / n * 1.3)) : id === 'kills' ? killsAim(n, state.turnLimit) : id === 'raider' ? (n <= 3 ? 2 : 4) : 0; s.goal = { id, n: nn, strict: true, text: GOALS[id].text.replace('{n}', nn), vp: GOALS[id].vp }; });
   advanceWeather(state, true); advanceWeather(state, true); advanceWeather(state, true);
   makeForecast(state);
   state.log.push({ turn: 0, text: `War is declared. ${n} armies take the field.` });
   return state;
 };
+// how many units a hard-fighting army destroys, from bot wars: about four in every five months (small wars end early)
+function killsAim(n, months) { return Math.round(0.8 * Math.min(months, n === 2 ? 15 : n === 3 ? 26 : 60)); }
 E._mapgen = { matchedMap, mirrorMap, mapUnfairness, groupFor };
 
 /* ---------------- calendar, weather and eras ---------------- */
@@ -1063,7 +1065,7 @@ E.resolve = function (state, ordersBySeat) {
     const u = state.units[id], o = unitOrder(id), h = H[u.at]; if (u.str <= 0) continue;
     if (o.k === 'raid') {
       let did = false;
-      if (h.rail && !h.railBroken) { h.railBroken = true; did = true; if (!E.railIsOurs(state, u.seat, u.at)) state.seats[u.seat].stats.raids++; }
+      if (h.rail && !h.railBroken) { h.railBroken = true; did = true; if (E.raidCounts(state, u.seat, u.at)) state.seats[u.seat].stats.raids++; }
       if (h.farm && h.farm.burned <= 0) { const ft = H[h.farm.town]; if (ft && ft.town && ft.town.owner !== u.seat) { h.farm.burned = 3; did = true; } }
       ev.push({ k: 'raid', hex: u.at, u: id, text: did ? `${uname(state, u)} tears up the railway and burns the farms at ${hexName(state, u.at)}.` : `${uname(state, u)} finds nothing to raid.` });
     } else if (o.k === 'merge') {
@@ -1237,6 +1239,18 @@ E.botOrdersVeteran = function (state, seat) {
     const back = fighters.filter(u => !done.has(u.id) && rc(u).best[k] !== undefined && freeEnd(u, k)).sort((a, b) => rc(a).best[k] - rc(b).best[k] + (b.str - a.str) * 0.2)[0];
     if (back) march(back, k);
   }
+  // a general with raiding orders keeps up to two cavalry units on that work
+  const theirRail = k => H[k] && H[k].rail && !H[k].railBroken && !E.railIsOurs(state, seat, k);
+  const wantRaid = goal === 'raider' && s.stats.raids < s.goal.n;
+  if (wantRaid) for (const u of units.filter(u => u.type === 'cav' && !done.has(u.id)).slice(0, 2)) {
+    if (theirRail(u.at) && E.raidCounts(state, seat, u.at)) { give(u, { k: 'raid' }); continue; }
+    if (wantRaid && u.str >= 3) { // a general with raiding orders sends his horsemen for the nearest enemy line, even beyond supply for a month
+      const prey = k => theirRail(k) && E.raidCounts(state, seat, k), k = Object.keys(rc(u).best).filter(k => k !== u.at && prey(k) && !(occ[k] && occ[k].seat !== seat) && freeEnd(u, k)).sort((a, b) => (rc(u).best[a] + danger(a)) - (rc(u).best[b] + danger(b)))[0];
+      if (k) { march(u, k); continue; }
+      const far = Object.keys(H).filter(prey).sort((a, b) => hdist(a, u.at) - hdist(b, u.at))[0];
+      if (far) { const x = Object.keys(rc(u).best).filter(x => !(occ[x] && occ[x].seat !== seat) && freeEnd(u, x) && E.inSupplyAt(state, seat, x)).sort((a, b) => hdist(a, far) - hdist(b, far) || rc(u).best[a] - rc(u).best[b])[0]; if (x && x !== u.at) march(u, x); }
+    }
+  }
   // 2. attacks: bring together every regiment that can reach an enemy, and go in only when the odds are good
   const plans = [];
   for (const e of foes) {
@@ -1278,14 +1292,11 @@ E.botOrdersVeteran = function (state, seat) {
     if (!h.town && h.t !== 'water' && !h.tower && myTowers.length + towers < 2 && s.sup >= 10 && hdist(u.at, hq) >= 2 && hdist(u.at, hq) <= 6 && !myTowers.some(k => hdist(k, u.at) < 5) && (h.t === 'hills' || R() < 0.3)) { give(u, { k: 'tower' }); towers++; }
   }
   // 6. cavalry raids and burning watchtowers
-  const theirRail = k => H[k] && H[k].rail && !H[k].railBroken && !E.railIsOurs(state, seat, k);
-  const wantRaid = goal === 'raider' && s.stats.raids < s.goal.n;
   for (const u of units) {
     if (u.type !== 'cav' || done.has(u.id)) continue;
-    if (theirRail(u.at) && (wantRaid || R() < 0.35)) { give(u, { k: 'raid' }); continue; }
+    if (theirRail(u.at) && (wantRaid ? E.raidCounts(state, seat, u.at) : R() < 0.35)) { give(u, { k: 'raid' }); continue; }
     const tw = Object.keys(rc(u).best).filter(k => H[k].tower && vis.has(k) && H[k].tower.seat !== seat && !state.rel.passage[H[k].tower.seat][seat] && freeEnd(u, k))[0];
     if (tw && R() < 0.6 && march(u, tw)) continue;
-    if (wantRaid) { const k = Object.keys(rc(u).best).filter(k => k !== u.at && theirRail(k) && freeEnd(u, k) && E.inSupplyAt(state, seat, k)).sort((a, b) => rc(u).best[a] - rc(u).best[b])[0]; if (k) march(u, k); }
   }
   // 7. marches: send enough regiments at each town to take it, nearest and most valuable first
   const sent = {}; const near = (u, k, slack) => { // the best hex to end on when marching towards k
@@ -1311,17 +1322,19 @@ E.botOrdersVeteran = function (state, seat) {
   }
   // 9. recruits: threatened towns and headquarters first, then the front, and no bigger an army than we can feed
   const inc = E.incomeOf(state, seat), cap = E.unitCap(state, seat);
-  let men = s.men, sup = s.sup, n = units.filter(u => u.type !== 'gen').length, up = inc.up; const arty = guns.length;
+  let horse = units.filter(u => u.type === 'cav').length; let men = s.men, sup = s.sup, n = units.filter(u => u.type !== 'gen').length, up = inc.up; const arty = guns.length;
   const rq = {}; for (const t of myTowns) rq[t] = -danger(t) * 3 + (t === hq ? -5 : 0) + hdist(t, state.center) * 0.5 + R();
   for (const t of myTowns.slice().sort((a, b) => rq[a] - rq[b])) {
     if ((occ[t] && !(done.has(occ[t].id) && out.units[occ[t].id].k === 'move')) || ends.has(t)) continue;
-    const kind = H[t].town.kind, want = !g && t === hq ? 'gen' : arty < 2 && kind !== 'town' && n >= 5 && R() < 0.35 ? 'art' : R() < 0.2 ? 'cav' : 'inf', T = UNIT[want];
+    const kind = H[t].town.kind, want = !g && t === hq ? 'gen' : arty < 2 && kind !== 'town' && n >= 5 && R() < 0.35 ? 'art' : (wantRaid && horse < 2) || R() < 0.2 ? 'cav' : 'inf', T = UNIT[want];
     if ((want !== 'gen' && n >= cap) || men < T.men || sup < T.sup + 1 || (up + T.up > inc.sup && sup < 12)) continue;
-    out.recruit.push({ hex: t, type: want }); men -= T.men; sup -= T.sup; up += T.up; if (want !== 'gen') n++;
+    out.recruit.push({ hex: t, type: want }); men -= T.men; sup -= T.sup; up += T.up; if (want === 'cav') horse++; if (want !== 'gen') n++;
   }
   return out;
 };
 // a stretch of railway belongs to whoever holds the town nearest to it
+// a raid counts towards secret orders only in another army's country, not on militia ground (wars begun before this rule keep the old one)
+E.raidCounts = (state, seat, k) => { const g = state.seats[seat].goal, o = state.hexes[nearestTown(state, k)].town.owner; return o !== seat && !(g && g.strict && o === NEUTRAL); };
 E.railIsOurs = (state, seat, k) => { const t = nearestTown(state, k); return !!t && state.hexes[t].town.owner === seat; };
 // green generals: the first computer generals, simpler and each regiment for itself. Wars begun before the veterans arrived keep them.
 E.botOrdersGreen = function (state, seat) {
@@ -1976,7 +1989,7 @@ function renderSide() {
   if (tab === 'aims') {
     const modeText = { points: 'Victory points: towns 1, headquarters 2, the Capital 4. Holding more than half of all towns ends the war at once.', capital: 'Take the Capital: whoever holds it for four months in a row wins. Otherwise victory points decide.', conquest: 'Last army standing. Otherwise victory points decide.' }[V.mode];
     body.append(el('h4', {}, 'How the war is won'), el('p', { class: 'small' }, `${modeText} The war ends after turn ${V.turnLimit} (${E.dateOf(V, V.turnLimit).label}).`));
-    if (me.goal) body.append(el('h4', {}, 'Your secret orders'), el('div', { class: 'secret' }, me.goal.text, el('div', { class: 'small' }, `Worth ${me.goal.vp} victory points at the end. Nobody else knows this.`)));
+    if (me.goal) body.append(el('h4', {}, 'Your secret orders'), el('div', { class: 'secret' }, me.goal.text, me.stats && (me.goal.id === 'kills' || me.goal.id === 'raider') ? el('div', {}, `So far: ${me.goal.id === 'kills' ? me.stats.kills : me.stats.raids} of ${me.goal.n}`) : null, el('div', { class: 'small' }, `Worth ${me.goal.vp} victory points at the end. Nobody else knows this.`)));
     body.append(el('h4', {}, 'Standings'), el('div', { class: 'olist' }, ...V.seats.slice().sort((a, b) => b.score - a.score).map(s => el('div', { class: 'oline' }, el('span', { class: 'sw', style: `--c:${E.COLORS[s.seat].ui}` }), `${s.name || E.COLORS[s.seat].name}: ${s.score} VP, ${s.towns} towns${s.alive ? '' : ' (out)'}`))));
     if (V.capitalHold && V.capitalHold.seat !== null) body.append(el('p', { class: 'small' }, `${seatName(V.capitalHold.seat)} has held the Capital for ${V.capitalHold.count} month${V.capitalHold.count === 1 ? '' : 's'}.`));
     const nextEra = Math.min(3, Math.floor((V.turn - 1) / V.eraTurns) + 1); if (nextEra > Math.floor((V.turn - 1) / V.eraTurns)) body.append(el('p', { class: 'small' }, `Coming in ${E.ERAS[nextEra].year} (turn ${nextEra * V.eraTurns + 1}): ${E.ERAS[nextEra].name}. ${E.ERAS[nextEra].text} Whoever holds the Capital's foundry gets each improvement early.`));
