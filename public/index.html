@@ -17,6 +17,7 @@
       <div class="field"><span>Name</span><input id="name" value="The Long Campaign" maxlength="60"></div>
       <div class="field"><span>Armies</span><div class="seg" data-k="seats"></div></div>
       <div class="field"><span>Human players</span><div class="seg" data-k="humans"></div></div>
+      <div class="field"><span>Computer generals</span><div class="seg" data-k="generals"></div></div>
       <div class="field"><span>Map size</span><div class="seg" data-k="mapSize"></div></div>
       <div class="field"><span>Woods and hills</span><div class="seg" data-k="terrain"></div></div>
       <div class="field"><span>Towns</span><div class="seg" data-k="towns"></div></div>
@@ -48,11 +49,12 @@
 <script>
 const OPTS = {
   seats: [[2, '2'], [3, '3'], [4, '4'], [5, '5'], [6, '6']], humans: [[1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5'], [6, '6']],
+  generals: [['green', 'Green'], ['veteran', 'Veteran']],
   mapSize: [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], terrain: [['light', 'Light'], ['normal', 'Normal'], ['heavy', 'Heavy']], towns: [['few', 'Few'], ['normal', 'Normal'], ['many', 'Many']], rivers: [[0, 'None'], [1, 'One'], [2, 'Two']], layout: [['matched', 'Matched, each different'], ['mirror', 'Mirror copies']],
   mode: [['points', 'Victory points'], ['capital', 'Take the Capital'], ['conquest', 'Last army standing']], turnLimit: [[20, '20 months'], [30, '30 months'], [40, '40 months']],
   hours: [[1, '1 hour'], [6, '6 hours'], [12, '12 hours'], [24, 'Day']]
 };
-const pick = { seats: 4, humans: 4, mapSize: 'normal', terrain: 'normal', towns: 'normal', rivers: 1, layout: 'matched', mode: 'points', turnLimit: 30, hours: 12 };
+const pick = { seats: 4, humans: 4, generals: 'veteran', mapSize: 'normal', terrain: 'normal', towns: 'normal', rivers: 1, layout: 'matched', mode: 'points', turnLimit: 30, hours: 12 };
 function render() {
   document.querySelectorAll('.seg').forEach(seg => {
     const k = seg.dataset.k; seg.innerHTML = '';

@@ -328,8 +328,8 @@ function chooseSupportFor(u, k) {
 function setOrder(k) { if (!sel) return; if (k === 'clear') delete orders.units[sel.id]; else orders.units[sel.id] = { k }; changed(); select(null); }
 function changed() { dirty = true; saveDraft(); renderSide(); }
 let dirty = false;
-// unsent orders are kept in the browser, one draft per war (the map seed tells two solo wars apart)
-const draftKey = () => 'tlc-draft-' + (V.id || 'local') + '-' + V.seed + '-' + V.me + '-' + V.turn;
+// unsent orders are kept in the browser, one draft per war (every war, solo or not, has its own id)
+const draftKey = () => 'tlc-draft-' + (V.id || 'local') + '-' + V.me + '-' + V.turn;
 function saveDraft() { try { localStorage.setItem(draftKey(), JSON.stringify(orders)); } catch (e) { } }
 function loadDraft() { try { const d = localStorage.getItem(draftKey()); if (d) return JSON.parse(d); } catch (e) { } return null; }
 // keep only orders that make sense on this map, for these units, this month

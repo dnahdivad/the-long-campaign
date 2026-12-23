@@ -89,6 +89,11 @@ function groupFor(n) {
   if (n === 4) return [rot(0), rot(3), p => refl(p), p => refl(rot(3)(p))];
   return [0, 1, 2, 3, 4, 5].map(rot);
 }
+// five headquarters evenly round a ring: a ring of radius d has 6d hexes, so each is 6d/5 on from the last; which army gets which camp is chance
+function fiveCamps(d, turn, first) {
+  const ring = []; let q = d, r = 0; for (const [dq, dr] of [[0, -1], [-1, 0], [-1, 1], [0, 1], [1, 0], [1, -1]]) for (let i = 0; i < d; i++) { ring.push(K(q, r)); q += dq; r += dr; }
+  return [0, 1, 2, 3, 4].map(i => (i + first) % 5).map(i => ring[(1 + turn * d + Math.round(i * 6 * d / 5)) % ring.length]);
+}
 function seatAngle(n) { return n === 4 ? 15 : 0; }
 
 /* ---------------- names ---------------- */
@@ -160,7 +165,7 @@ function mirrorMap(c, R) {
   const setTown = (k, kind, name, owner) => { const h = hexes[k]; h.t = 'town'; h.town = { name, kind, owner, fort: kind === 'town' ? 0 : 1 }; towns.push(k); };
   setTown(center, 'city', pick(CAPITALS), NEUTRAL);
   hqAll.forEach((k, i) => setTown(k, 'hq', HQ_NAMES[i], i < n ? i : NEUTRAL));
-  if (n === 5) { const k = hqAll[5]; hexes[k].town.kind = 'town'; hexes[k].town.name = tname(); hexes[k].town.fort = 1; }
+  if (n === 5 && slots === 6) { const k = hqAll[5]; hexes[k].town.kind = 'town'; hexes[k].town.name = tname(); hexes[k].town.fort = 1; }
   const perSeat = Math.round(Rad * 0.55 * (opts.towns === 'many' ? 1.4 : opts.towns === 'few' ? 0.7 : 1));
   let tries = 0, placed = 0;
   while (placed < perSeat * G.length && tries++ < 3000) {
@@ -240,7 +245,7 @@ function matchedMap(c, R) {
   const setTown = (k, kind, name, owner) => { const h = hexes[k]; h.t = 'town'; h.town = { name, kind, owner, fort: kind === 'town' ? 0 : 1 }; towns.push(k); };
   setTown(center, 'city', pick(CAPITALS), NEUTRAL);
   hqAll.forEach((k, i) => setTown(k, 'hq', HQ_NAMES[i], i < n ? i : NEUTRAL));
-  if (n === 5) { const k = hqAll[5]; hexes[k].town.kind = 'town'; hexes[k].town.name = tname(); hexes[k].town.fort = 1; }
+  if (n === 5 && slots === 6) { const k = hqAll[5]; hexes[k].town.kind = 'town'; hexes[k].town.name = tname(); hexes[k].town.fort = 1; }
   const perSeat = Math.round(Rad * 0.55 * (opts.towns === 'many' ? 1.4 : opts.towns === 'few' ? 0.7 : 1));
   const okSpot = k => hexes[k] && hexes[k].t !== 'water' && !hexes[k].town && !protect.has(k) && towns.every(t => hdist(t, k) >= 3) && nbrs(k).filter(x => hexes[x] && hexes[x].t !== 'water').length >= 2;
   // which slice is drawn freely is itself left to chance, so no seat is always the one the others are fitted to
@@ -348,16 +353,19 @@ E.newGame = function (opts) {
   const n = clamp(opts.seats | 0, 2, 6);
   const seed = (opts.seed >>> 0) || ((Math.random() * 4294967295) >>> 0);
   const R = rng(seed), pick = a => a[Math.floor(R() * a.length)];
+  // secret orders, weather and dice come from their own chance, so knowing the map never gives them away (for testing, a seed on its own fixes both)
+  const secret = opts.secret !== undefined ? opts.secret >>> 0 : (opts.seed >>> 0) ? seed ^ 0x9e3779b9 : (Math.random() * 4294967295) >>> 0, SR = rng(secret ^ 0x51ed270b);
   const size = opts.mapSize || 'normal';
   const Rad = ({ 2: 10, 3: 11, 4: 12, 5: 14, 6: 14 }[n]) + (size === 'large' ? 3 : size === 'small' ? -2 : 0);
-  const G = groupFor(n), slots = n === 5 ? 6 : n;
+  const layout = opts.layout === 'mirror' ? 'mirror' : 'matched', five = n === 5 && layout === 'matched';
+  const G = groupFor(n), slots = n === 5 && !five ? 6 : n;
   const density = { light: 0.7, normal: 1, heavy: 1.35 }[opts.terrain || 'normal'];
   // headquarters always stand the same distance from the Capital, evenly round the board
   const ang = seatAngle(n) * Math.PI / 180, dist0 = Rad * 0.74;
   const h0 = fromXY(Math.cos(ang) * dist0 * Math.sqrt(3), Math.sin(ang) * dist0 * 1.5);
-  const hqAll = G.map(g => K(...g(h0)));
+  // five armies stand at even intervals round the ring of hexes 10 from the Capital (12 on a large map, 8 or so on a small one)
+  const hqAll = five ? fiveCamps(Math.round(dist0), Math.floor(R() * 6), Math.floor(R() * 5)) : G.map(g => K(...g(h0)));
   const center = K(0, 0);
-  const layout = opts.layout === 'mirror' ? 'mirror' : 'matched';
   const ctx = { n, Rad, G, slots, hqAll, center, density, opts };
   let M;
   if (layout === 'mirror') M = mirrorMap(ctx, R);
@@ -370,7 +378,7 @@ E.newGame = function (opts) {
       if (f.bad <= 0) break;
     }
     if (best) E._lastMapInfo = { attempts: best.a + 1, bad: best.f.bad, per: best.f.per };
-    M = best ? best.m : mirrorMap(ctx, R);
+    M = best ? best.m : mirrorMap(five ? { ...ctx, slots: 6, hqAll: G.map(g => K(...g(h0))) } : ctx, R);
   }
   const { hexes, towns, garrison } = M;
   const humans = opts.humans === undefined ? n : opts.humans;
@@ -380,8 +388,8 @@ E.newGame = function (opts) {
     v: 2, id: opts.id || null, name: opts.name || 'The Long Campaign', seed, R: Rad, n, layout, hexes, seats, units: {}, nextId: 1, turn: 1,
     startMonth: opts.startMonth === undefined ? 3 : opts.startMonth, startYear: 1861, mode: opts.mode || 'points', turnLimit: opts.turnLimit || 30, eraTurns: opts.eraTurns || 8,
     center, rel: { sight: seats.map(() => seats.map(() => false)), passage: seats.map(() => seats.map(() => false)) },
-    deals: [], locks: [], nextDeal: 1,
-    weather: { fronts: [] }, capitalHold: { seat: null, count: 0 }, lastEvents: [], log: [], over: null, created: Date.now(), rngState: seed ^ 0x9e3779b9
+    deals: [], locks: [], nextDeal: 1, generals: opts.generals === 'green' ? 'green' : 'veteran',
+    weather: { fronts: [] }, capitalHold: { seat: null, count: 0 }, lastEvents: [], log: [], over: null, created: Date.now(), rngState: secret
   };
   // armies: each starts at its headquarters, with its other five units on the ring round it nearest the Capital
   const place = (seat, type, k, str) => { const id = 'u' + state.nextId++; state.units[id] = { id, seat, type, at: k, str: str || 10 }; return id; };
@@ -394,11 +402,11 @@ E.newGame = function (opts) {
   for (const t of towns) {
     const tw = hexes[t].town; if (tw.owner !== NEUTRAL) continue;
     // with five armies the empty sixth slice is held by strong garrisons, so its neighbours gain no free land
-    const inEmpty = n === 5 && hdist(t, hqAll[5]) < Math.min(...hqAll.slice(0, 5).map(h => hdist(t, h)));
+    const inEmpty = slots === 6 && n === 5 && hdist(t, hqAll[5]) < Math.min(...hqAll.slice(0, 5).map(h => hdist(t, h)));
     place(NEUTRAL, 'inf', t, tw.kind === 'city' || inEmpty ? 10 : garrison[t] || 4); if (tw.kind === 'city' || inEmpty) hexes[t].ent = inEmpty ? 2 : 1;
   }
   // secret goals
-  const gl = Object.keys(GOALS); for (let i = gl.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [gl[i], gl[j]] = [gl[j], gl[i]]; }
+  const gl = Object.keys(GOALS); for (let i = gl.length - 1; i > 0; i--) { const j = Math.floor(SR() * (i + 1)); [gl[i], gl[j]] = [gl[j], gl[i]]; }
   const allTowns = towns.length;
   seats.forEach((s, i) => { const id = gl[i % gl.length]; const nn = id === 'towns' ? Math.max(4, Math.round(allTowns / n * 1.3)) : id === 'kills' ? 6 : id === 'raider' ? 5 : 0; s.goal = { id, n: nn, text: GOALS[id].text.replace('{n}', nn), vp: GOALS[id].vp }; });
   advanceWeather(state, true); advanceWeather(state, true); advanceWeather(state, true);
@@ -512,11 +520,19 @@ E.view = function (state, seat) {
   const seats = state.seats.map(s => ({ seat: s.seat, color: s.color, name: s.name, bot: s.bot, alive: s.alive, submitted: s.submitted, joined: s.joined, hq: s.hq, score: E.score(state, s.seat).vp, towns: E.townCount(state, s.seat), ...(s.seat === seat || state.over ? { men: s.men, sup: s.sup, goal: s.goal, stats: s.stats } : {}) }));
   const ev = (state.lastEvents || []).filter(e => e.vis === undefined || e.vis.includes(seat) || state.over);
   return {
-    v: state.v, id: state.id, name: state.name, R: state.R, n: state.n, seed: state.seed, turn: state.turn, mode: state.mode, turnLimit: state.turnLimit, eraTurns: state.eraTurns, startMonth: state.startMonth, startYear: state.startYear,
-    center: state.center, hexes: state.hexes, units, seats, me: seat, rel: state.rel, visible: [...vis], weather: { fronts: state.weather.fronts, forecast: state.weather.forecast }, capitalHold: state.capitalHold,
+    v: state.v, id: state.id, name: state.name, R: state.R, n: state.n, turn: state.turn, mode: state.mode, turnLimit: state.turnLimit, eraTurns: state.eraTurns, startMonth: state.startMonth, startYear: state.startYear,
+    center: state.center, hexes: E.knownHexes(state, seat, vis), units, seats, me: seat, rel: state.rel, visible: [...vis], weather: { fronts: state.weather.fronts, forecast: state.weather.forecast }, capitalHold: state.capitalHold,
     deals: (state.deals || []).filter(d => d.from === seat || d.to === seat || state.over).map(d => ({ ...d })), locks: (state.locks || []).filter(l => l.from === seat || l.to === seat).map(l => ({ ...l })),
     events: ev.map(e => { const c = { ...e }; delete c.vis; return c; }), log: state.log.filter(l => !l.vis || l.vis.includes(seat) || state.over).slice(-60).map(l => ({ turn: l.turn, text: l.text })), over: state.over, deadline: state.deadline, myOrders: state.orders && state.orders[seat] || null
   };
+};
+
+// the ground is on every map, but another army's earthworks and watchtowers are only known while they are in sight
+E.knownHexes = function (state, seat, vis) {
+  if (state.over) return state.hexes;
+  const out = {};
+  for (const k in state.hexes) { const h = state.hexes[k]; if (vis.has(k) || (!h.ent && !h.tower) || (h.tower && h.tower.seat === seat)) { out[k] = h; continue; } const c = { ...h }; delete c.ent; delete c.tower; out[k] = c; }
+  return out;
 };
 
 /* ---------------- scoring ---------------- */
@@ -825,7 +841,7 @@ E.resolve = function (state, ordersBySeat) {
     const u = state.units[id], o = unitOrder(id), h = H[u.at]; if (u.str <= 0) continue;
     if (o.k === 'raid') {
       let did = false;
-      if (h.rail && !h.railBroken) { h.railBroken = true; did = true; state.seats[u.seat].stats.raids++; }
+      if (h.rail && !h.railBroken) { h.railBroken = true; did = true; if (!E.railIsOurs(state, u.seat, u.at)) state.seats[u.seat].stats.raids++; }
       if (h.farm && h.farm.burned <= 0) { const ft = H[h.farm.town]; if (ft && ft.town && ft.town.owner !== u.seat) { h.farm.burned = 3; did = true; } }
       ev.push({ k: 'raid', hex: u.at, u: id, text: did ? `${uname(state, u)} tears up the railway and burns the farms at ${hexName(state, u.at)}.` : `${uname(state, u)} finds nothing to raid.` });
     } else if (o.k === 'merge') {
@@ -896,7 +912,11 @@ E.resolve = function (state, ordersBySeat) {
   if (winner === null && state.turn > state.turnLimit) why = 'The war ends in exhaustion. Victory goes to the strongest position.';
   if (winner !== null || state.turn > state.turnLimit) {
     const scores = state.seats.map(s => ({ seat: s.seat, ...E.score(state, s.seat, true) }));
-    if (winner === null) winner = scores.filter(x => state.seats[x.seat].alive).sort((a, b) => b.vp - a.vp)[0].seat;
+    if (winner === null) {
+      // level on points: most towns, then the strongest army, then the toss of a coin
+      const men = seat => Object.values(state.units).filter(u => u.seat === seat).reduce((t, u) => t + u.str, 0), coin = scores.map(() => R());
+      winner = scores.filter(x => state.seats[x.seat].alive).sort((a, b) => b.vp - a.vp || E.townCount(state, b.seat) - E.townCount(state, a.seat) || men(b.seat) - men(a.seat) || coin[a.seat] - coin[b.seat])[0].seat;
+    }
     state.over = { winner, why, scores, goals: state.seats.map(s => ({ seat: s.seat, goal: s.goal, met: E.goalMet(state, s.seat) })) };
     ev.push({ k: 'end', text: why });
   }
@@ -944,7 +964,145 @@ function hexName(state, k) { const h = state.hexes[k]; if (h.town) return h.town
 E.nameOf = nameOf; E.uname = uname; E.hexName = hexName;
 
 /* ---------------- the computer generals ---------------- */
-E.botOrders = function (state, seat) {
+// They play by the same fog of war as everyone else: a general plans only with what its own troops, towns,
+// towers and allies can see, and guesses at the strength of garrisons it cannot see.
+E.botOrders = function (state, seat) { return state.generals === 'veteran' ? E.botOrdersVeteran(state, seat) : E.botOrdersGreen(state, seat); };
+E.botOrdersVeteran = function (state, seat) {
+  const H = state.hexes, s = state.seats[seat], R = rng((state.seed + state.turn * 7919 + seat * 104729) >>> 0);
+  const all = Object.values(state.units), units = all.filter(u => u.seat === seat), fronts = state.weather.fronts;
+  const out = { units: {}, recruit: [], diplo: { sight: state.seats.map(() => false), passage: state.seats.map(() => false), gift: [], offer: [], accept: [], decline: [], withdraw: [] } };
+  // binding deals offered to us: take the ones that pay, after the mediator's fee and a little caution
+  for (const x of (state.deals || []).filter(x => x.status === 'open' && x.to === seat)) {
+    const gain = x.give.men * 1.2 + x.give.sup + x.give.sight * 0.4 + x.give.passage * 0.3;
+    const cost = x.get.men * 1.3 + x.get.sup + x.get.sight * 0.5 + x.get.passage * 1.5 + DEAL.fee;
+    const afford = s.men >= x.get.men && s.sup >= x.get.sup + DEAL.fee + 3;
+    out.diplo[gain - cost >= 0.5 && afford ? 'accept' : 'decline'].push(x.id);
+  }
+  // --- what we know ---
+  const vis = E.visibleSet(state, seat, fronts), known = all.filter(u => u.seat === seat || E.canSeeUnit(state, seat, u, vis));
+  const occ = {}; for (const u of known) occ[u.at] = u;
+  const foes = known.filter(u => u.seat !== seat && !E.relFriendly(state, seat, u.seat));
+  const goal = s.goal ? s.goal.id : '', hq = s.hq, late = state.turnLimit - state.turn;
+  const ours = k => H[k].town && H[k].town.owner === seat;
+  const townKeys = Object.keys(H).filter(k => H[k].town), myTowns = townKeys.filter(ours);
+  const targets = townKeys.filter(k => !ours(k) && (H[k].town.owner === NEUTRAL || !E.relFriendly(state, seat, H[k].town.owner)));
+  const farFrom = k => hdist(k, hq) >= state.R * 1.5;
+  const worth = k => { // how much a town matters to this general, secret orders included
+    const t = H[k].town; let v = 1.5 + KIND[t.kind].vp + KIND[t.kind].men * 0.3;
+    if (k === hq) v += 4 + (goal === 'hq' ? 3 : 0);
+    if (goal === 'capital' && k === state.center) v += 3;
+    if (goal === 'enemyhq' && state.seats.some(o => o.seat !== seat && o.hq === k)) v += 3;
+    if (goal === 'far' && farFrom(k)) v += late < 12 ? 3 : 1;
+    return v;
+  };
+  const defenceAt = k => { // the defence we expect to meet in a town
+    const o = occ[k]; if (o) return o.seat === seat ? 0 : power(state, o, 'def', k);
+    if (vis.has(k)) return 0;
+    const t = H[k].town, str = t.owner === NEUTRAL ? (t.kind === 'city' ? 10 : 5) : 4; return UNIT.inf.def * str / 10 * KIND[t.kind].def * (1 + t.fort * 0.25);
+  };
+  const danger = k => foes.filter(e => e.seat !== NEUTRAL && UNIT[e.type].atk > 1 && hdist(e.at, k) <= UNIT[e.type].mp).reduce((t, e) => t + UNIT[e.type].atk * e.str / 10, 0);
+  // --- orders already given: who is spoken for, and where each march ends ---
+  const done = new Set(), ends = new Set(), rcs = {};
+  const rc = u => rcs[u.id] || (rcs[u.id] = E.reach(state, u, occ, fronts, R));
+  const give = (u, o, end) => { out.units[u.id] = o; done.add(u.id); ends.add(end || u.at); };
+  const freeEnd = (u, k) => { if (ends.has(k)) return false; const o = occ[k]; return !o || o === u || (o.seat === seat && done.has(o.id) && out.units[o.id].k === 'move'); };
+  const march = (u, k) => { const p = k === u.at ? null : E.pathTo(rc(u), u.at, k); if (!p || !p.length) return false; give(u, { k: 'move', path: p }, k); return true; };
+  const fighters = units.filter(u => u.type === 'inf' || u.type === 'cav');
+  // 1. hold what is threatened: the regiment already in the town stays, or the nearest one goes back
+  for (const k of myTowns.map(k => [k, worth(k) * Math.min(3, danger(k))]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).map(x => x[0])) {
+    const here = occ[k];
+    if (here && here.seat === seat) { if (!done.has(here.id) && here.type === 'inf' && !foes.some(e => hdist(e.at, k) === 1 && power(state, here, 'att', e.at) > 1.5 * power(state, e, 'def', e.at))) give(here, { k: 'hold' }); continue; }
+    const back = fighters.filter(u => !done.has(u.id) && rc(u).best[k] !== undefined && freeEnd(u, k)).sort((a, b) => rc(a).best[k] - rc(b).best[k] + (b.str - a.str) * 0.2)[0];
+    if (back) march(back, k);
+  }
+  // 2. attacks: bring together every regiment that can reach an enemy, and go in only when the odds are good
+  const plans = [];
+  for (const e of foes) {
+    const D = power(state, e, 'def', e.at); if (!isFinite(D)) continue;
+    const cand = [];
+    for (const u of fighters) {
+      if (done.has(u.id) || u.str < 4 || hdist(u.at, e.at) > UNIT[u.type].mp + 1) continue;
+      for (const n of nbrs(e.at)) {
+        if (!H[n] || rc(u).best[n] === undefined || (occ[n] && occ[n] !== u)) continue;
+        const c = E.stepCost(state, u.type, n, e.at, fronts); if (!isFinite(c) || rc(u).best[n] + c > UNIT[u.type].mp + 1e-9) continue;
+        const cross = H[n].t === 'water' || H[e.at].t === 'water' ? 0.75 : 1, soft = u.type === 'cav' && (e.type === 'art' || e.str < 4) ? 1.4 : 1;
+        cand.push({ u, n, p: power(state, u, 'att', e.at, cross * soft), d: rc(u).best[n] });
+      }
+    }
+    if (cand.length) plans.push({ e, D, cand, v: (H[e.at].town ? worth(e.at) : 0) + 1 + UNIT[e.type].sup * 0.25 + (goal === 'kills' && s.stats.kills < s.goal.n ? 1 : 0) + (10 - e.str) * 0.15 });
+  }
+  const guns = units.filter(u => u.type === 'art');
+  const chosen = [];
+  for (const pl of plans.sort((a, b) => b.v / (b.D + 1) - a.v / (a.D + 1))) {
+    const used = new Set(), at = new Set(), team = []; let A = 0;
+    const shells = guns.filter(g => hdist(g.at, pl.e.at) <= 2 && !done.has(g.id) && E.weatherAt(fronts, g.at) !== 'fog' && E.weatherAt(fronts, pl.e.at) !== 'fog');
+    const soft = Math.max(0.35, 1 - shells.length * 2.2 / pl.e.str), D = Math.max(0.2, pl.D * soft);
+    for (const c of pl.cand.sort((a, b) => b.p - a.p || a.d - b.d)) { if (A / D >= 2.2) break; if (done.has(c.u.id) || used.has(c.u.id) || at.has(c.n) || !freeEnd(c.u, c.n)) continue; used.add(c.u.id); at.add(c.n); team.push(c); A += c.p; }
+    const r = A / D, need = H[pl.e.at].town ? (pl.e.at === hq ? 0.8 : 1.05) : 1.2; if (!team.length || r < need) continue;
+    for (const c of team) { const p = c.n === c.u.at ? [] : E.pathTo(rc(c.u), c.u.at, c.n); if (!p) continue; give(c.u, { k: 'move', path: [...p, pl.e.at] }, c.n); }
+    for (const g of shells) give(g, { k: 'bombard', hex: pl.e.at });
+    chosen.push(pl.e.at);
+  }
+  // 3. the rest of the guns shell what they can, weakest first
+  for (const g of guns) if (!done.has(g.id) && E.weatherAt(fronts, g.at) !== 'fog') { const t = foes.filter(e => hdist(e.at, g.at) <= 2 && E.weatherAt(fronts, e.at) !== 'fog').sort((a, b) => a.str - b.str)[0]; if (t) give(g, { k: 'bombard', hex: t.at }); }
+  // 4. idle regiments beside an attack add their weight to it
+  for (const u of units) { if (done.has(u.id) || u.type === 'gen' || u.type === 'eng') continue; const a = units.find(v => v !== u && out.units[v.id] && out.units[v.id].k === 'move' && chosen.includes(out.units[v.id].path[out.units[v.id].path.length - 1]) && out.units[v.id].path.length === 1 && hdist(v.at, u.at) <= (u.type === 'art' ? 2 : 1)); if (a) give(u, { k: 'support', unit: a.id }); }
+  // 5. engineers
+  const myTowers = E.towersOf(state, seat); let towers = 0;
+  for (const u of units) {
+    if (u.type !== 'eng' || done.has(u.id)) continue; const h = H[u.at];
+    if (ours(u.at) && h.town.fort < 2 && s.sup > 8) { give(u, { k: 'fortify' }); continue; }
+    if (h.railBroken || nbrs(u.at).some(x => H[x] && H[x].railBroken)) { give(u, { k: 'repair' }); continue; }
+    if (!h.town && h.t !== 'water' && !h.tower && myTowers.length + towers < 2 && s.sup >= 10 && hdist(u.at, hq) >= 2 && hdist(u.at, hq) <= 6 && !myTowers.some(k => hdist(k, u.at) < 5) && (h.t === 'hills' || R() < 0.3)) { give(u, { k: 'tower' }); towers++; }
+  }
+  // 6. cavalry raids and burning watchtowers
+  const theirRail = k => H[k] && H[k].rail && !H[k].railBroken && !E.railIsOurs(state, seat, k);
+  const wantRaid = goal === 'raider' && s.stats.raids < s.goal.n;
+  for (const u of units) {
+    if (u.type !== 'cav' || done.has(u.id)) continue;
+    if (theirRail(u.at) && (wantRaid || R() < 0.35)) { give(u, { k: 'raid' }); continue; }
+    const tw = Object.keys(rc(u).best).filter(k => H[k].tower && vis.has(k) && H[k].tower.seat !== seat && !state.rel.passage[H[k].tower.seat][seat] && freeEnd(u, k))[0];
+    if (tw && R() < 0.6 && march(u, tw)) continue;
+    if (wantRaid) { const k = Object.keys(rc(u).best).filter(k => k !== u.at && theirRail(k) && freeEnd(u, k) && E.inSupplyAt(state, seat, k)).sort((a, b) => rc(u).best[a] - rc(u).best[b])[0]; if (k) march(u, k); }
+  }
+  // 7. marches: send enough regiments at each town to take it, nearest and most valuable first
+  const sent = {}; const near = (u, k, slack) => { // the best hex to end on when marching towards k
+    let best = null, bd = 1e9; for (const x in rc(u).best) { if (occ[x] && occ[x].seat !== seat) continue; if (!freeEnd(u, x)) continue; const d = hdist(x, k) * 10 + rc(u).best[x] + (E.inSupplyAt(state, seat, x) ? 0 : 14) + (slack ? danger(x) * 2 : 0) + R() * 0.3; if (d < bd) { bd = d; best = x; } } return best; };
+  for (const u of units.filter(u => u.type !== 'gen' && !done.has(u.id)).sort((a, b) => b.str - a.str)) {
+    if (u.str <= 5 && myTowns.length && u.type !== 'eng') { // the worn-out go home to refit
+      if (ours(u.at)) { give(u, { k: 'hold' }); continue; }
+      const home = myTowns.filter(t => freeEnd(u, t)).sort((a, b) => hdist(a, u.at) - hdist(b, u.at))[0];
+      if (home && hdist(home, u.at) <= 6) { const x = near(u, home, true); if (x && x !== u.at && march(u, x)) continue; }
+    }
+    let best = null, bs = -1e9;
+    for (const t of targets) { const need = defenceAt(t) * 1.5, got = sent[t] || 0; if (got > 0 && got >= need) continue; const sc = worth(t) * 1.1 - hdist(t, u.at) * 1.0 - need * 0.35 + (got ? 1.5 : 0) + R() * 0.5; if (sc > bs) { bs = sc; best = t; } }
+    if (best) { sent[best] = (sent[best] || 0) + UNIT[u.type].atk * u.str / 10 + 0.01; const x = near(u, best, u.type === 'art' || u.type === 'eng'); if (x && x !== u.at && march(u, x)) continue; }
+    give(u, { k: u.type === 'eng' && !H[u.at].town ? 'dig' : 'hold' });
+  }
+  // 8. the general rides beside the hardest fighting
+  const g = units.find(u => u.type === 'gen');
+  if (g) {
+    const pull = k => units.reduce((t, u) => { if (u === g || !out.units[u.id]) return t; const o = out.units[u.id], last = o.k === 'move' ? o.path[o.path.length - 1] : u.at, fight = chosen.includes(last), end = fight && o.path.length > 1 ? o.path[o.path.length - 2] : fight ? u.at : last; return t + (hdist(end, k) <= 1 ? (fight ? 3 : 1) : 0); }, 0) - danger(k) * 0.4;
+    const fight = units.filter(u => u !== g && u.type !== 'eng').sort((a, b) => hdist(a.at, state.center) - hdist(b.at, state.center))[0];
+    let best = null, bs = -1e9; for (const k in rc(g).best) { if ((occ[k] && occ[k].seat !== seat) || !freeEnd(g, k)) continue; const v = pull(k) * 3 - (fight ? hdist(k, fight.at) : 0) * 0.5 - rc(g).best[k] * 0.05; if (v > bs) { bs = v; best = k; } }
+    if (best && best !== g.at) march(g, best);
+  }
+  // 9. recruits: threatened towns and headquarters first, then the front, and no bigger an army than we can feed
+  const inc = E.incomeOf(state, seat), cap = E.unitCap(state, seat);
+  let men = s.men, sup = s.sup, n = units.filter(u => u.type !== 'gen').length, up = inc.up; const arty = guns.length;
+  const rq = {}; for (const t of myTowns) rq[t] = -danger(t) * 3 + (t === hq ? -5 : 0) + hdist(t, state.center) * 0.5 + R();
+  for (const t of myTowns.slice().sort((a, b) => rq[a] - rq[b])) {
+    if ((occ[t] && !(done.has(occ[t].id) && out.units[occ[t].id].k === 'move')) || ends.has(t)) continue;
+    const kind = H[t].town.kind, want = !g && t === hq ? 'gen' : arty < 2 && kind !== 'town' && n >= 5 && R() < 0.35 ? 'art' : R() < 0.2 ? 'cav' : 'inf', T = UNIT[want];
+    if ((want !== 'gen' && n >= cap) || men < T.men || sup < T.sup + 1 || (up + T.up > inc.sup && sup < 12)) continue;
+    out.recruit.push({ hex: t, type: want }); men -= T.men; sup -= T.sup; up += T.up; if (want !== 'gen') n++;
+  }
+  return out;
+};
+// a stretch of railway belongs to whoever holds the town nearest to it
+E.railIsOurs = (state, seat, k) => { const t = nearestTown(state, k); return !!t && state.hexes[t].town.owner === seat; };
+// green generals: the first computer generals, simpler and each regiment for itself. Wars begun before the veterans arrived keep them.
+E.botOrdersGreen = function (state, seat) {
   const H = state.hexes, s = state.seats[seat], R = rng((state.seed + state.turn * 7919 + seat * 104729) >>> 0);
   const units = Object.values(state.units).filter(u => u.seat === seat);
   const occ = E.occupancy(state), fronts = state.weather.fronts;
