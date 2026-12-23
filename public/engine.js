@@ -470,12 +470,16 @@ E.stepCost = function (state, type, a, b, fronts) {
   return c;
 };
 // every hex a unit can reach this turn, with the cheapest path (zone of control stops a march)
-E.reach = function (state, u, occupied, fronts, rnd) {
+// a unit stopped beside an enemy can still go in against it, if it has the march left and the ground it attacks from is free
+E.reach = function (state, u, occupied, fronts, rnd, adjacentOnly) {
   const mp = UNIT[u.type].mp, best = { [u.at]: 0 }, from = {}, open = [u.at], stopAt = new Set();
   const hostileAdj = k => nbrs(k).some(x => { const o = occupied[x]; return o && !E.relFriendly(state, u.seat, o.seat); });
   while (open.length) {
     open.sort((a, b) => best[a] - best[b]); const cur = open.shift();
-    if (cur !== u.at && (stopAt.has(cur))) continue;
+    if (cur !== u.at && (stopAt.has(cur))) {
+      if (!adjacentOnly && !occupied[cur]) for (const nb of nbrs(cur)) { const o = occupied[nb]; if (!o || E.relFriendly(state, u.seat, o.seat)) continue; const ng = best[cur] + E.stepCost(state, u.type, cur, nb, fronts); if (ng <= mp + 1e-9 && (best[nb] === undefined || ng < best[nb])) { best[nb] = ng; from[nb] = cur; } }
+      continue;
+    }
     const nn = nbrs(cur); if (rnd) { const o = Math.floor(rnd() * 6); nn.push(...nn.splice(0, o)); if (rnd() < 0.5) nn.reverse(); }
     for (const nb of nn) {
       const o = occupied[nb];
@@ -651,6 +655,25 @@ function power(state, u, role, hexK, extra) {
   return p * (extra || 1);
 }
 function supportPower(state, s, role) { const T = UNIT[s.type]; if (s.type === 'art') return T.bombard * 0.5 * (s.str / 10) * (E.eraOf(state, s.seat) >= 1 ? 1.25 : 1); return (role === 'att' ? T.atk : T.def) * 0.5 * (s.str / 10); }
+
+/* ---------------- the odds, as one general can work them out ---------------- */
+// Uses only what is in the state it is given (a player's own view), and assumes the defender stays put with nobody backing it.
+E.odds = function (state, unitOrders, seat, hx) {
+  const H = state.hexes, units = {}, occ0 = E.occupancy(state), foe = occ0[hx]; if (!foe || foe.seat === seat) return null;
+  for (const id in state.units) units[id] = { ...state.units[id] };
+  const ends = o => { const p = o.path, last = p[p.length - 1], t = occ0[last]; return t && t.seat !== seat ? (p.length > 1 ? p[p.length - 2] : null) : last; };
+  const atts = [];
+  for (const id in unitOrders) { const o = unitOrders[id], u = units[id]; if (!u || u.seat !== seat || o.k !== 'move') continue; if (o.detach) u.str -= o.detach; const e = ends(o); if (e) u.at = e; if (o.path[o.path.length - 1] === hx && hdist(u.at, hx) === 1) atts.push(u); }
+  if (!atts.length) return null;
+  const st = { ...state, units, hexes: { ...H, [hx]: { ...H[hx] } } }, d = units[foe.id], h = st.hexes[hx], terr = h.town ? KIND[h.town.kind].def : TER[h.t] ? TER[h.t].def : 1; let shelled = 0;
+  for (const id in unitOrders) { const o = unitOrders[id], u = units[id]; if (!u || u.seat !== seat || o.k !== 'bombard' || o.hex !== hx || E.weatherAt(state.weather.fronts, u.at) === 'fog' || E.weatherAt(state.weather.fronts, hx) === 'fog') continue; shelled += Math.max(1, Math.round(UNIT.art.bombard * (u.str / 10) * (E.eraOf(state, seat) >= 1 ? 1.25 : 1) * 0.55 / terr)); if (h.ent) h.ent--; }
+  d.str = Math.max(0.5, d.str - shelled);
+  let A = 0; for (const a of atts) A += power(st, a, 'att', hx, (H[a.at].t === 'water' || H[hx].t === 'water' ? 0.75 : 1) * (a.type === 'cav' && (d.type === 'art' || d.str < 4) ? 1.4 : 1));
+  for (const id in unitOrders) { const o = unitOrders[id], u = units[id]; if (!u || u.seat !== seat || o.k !== 'support') continue; const t = o.unit && units[o.unit]; if (t ? atts.includes(t) && hdist(u.at, t.at) <= (u.type === 'art' ? 2 : 1) : o.hex === hx && o.for === seat) A += supportPower(st, u, 'att'); }
+  const r = A / Math.max(0.1, power(st, d, 'def', hx)), hit = clamp(3 * r, 0.5, 8), cost = clamp(2.4 / r, 0, 7);
+  const theirs = [Math.round(hit * 0.8) + shelled, Math.round(hit * 1.2) + shelled], ours = [Math.round(cost * 0.8), Math.round(cost * 1.2)];
+  return { r, theirs: theirs.map(x => Math.min(x, foe.str)), ours, shelled, result: theirs[0] >= foe.str ? 'destroy' : r >= 1.3 ? (theirs[1] >= foe.str ? 'maybe' : 'back') : theirs[1] >= foe.str ? 'maybe' : 'held' };
+};
 
 /* ---------------- the turn ---------------- */
 E.resolve = function (state, ordersBySeat) {
@@ -1127,7 +1150,7 @@ E.botOrdersGreen = function (state, seat) {
   const hqThreat = threat(hq);
   for (const u of units.map(u => [u, hdist(u.at, hq) + R() * 0.5]).sort((a, b) => a[1] - b[1]).map(x => x[0])) {
     if (u.type === 'gen') continue;
-    const rc = E.reach(state, u, occ, fronts, R);
+    const rc = E.reach(state, u, occ, fronts, R, true);
     // artillery shells the nearest enemy in range
     if (u.type === 'art') {
       const t = enemies.filter(e => hdist(e.at, u.at) <= 2 && hdist(e.at, u.at) >= 1).sort((a, b) => a.str - b.str + (R() - 0.5) * 0.1)[0];
@@ -1157,7 +1180,7 @@ E.botOrdersGreen = function (state, seat) {
   }
   // the general rides with the biggest group
   const g = units.find(u => u.type === 'gen');
-  if (g) { const others = units.filter(u => u.type !== 'gen'); if (others.length) { const c = others.sort((a, b) => hdist(a.at, g.at) - hdist(b.at, g.at))[Math.floor(others.length / 2)]; const rc = E.reach(state, g, occ, fronts, R); const dest = nearestReach(rc, c.at, true); const p = dest && E.pathTo(rc, g.at, dest); if (p && p.length) out.units[g.id] = { k: 'move', path: p }; } }
+  if (g) { const others = units.filter(u => u.type !== 'gen'); if (others.length) { const c = others.sort((a, b) => hdist(a.at, g.at) - hdist(b.at, g.at))[Math.floor(others.length / 2)]; const rc = E.reach(state, g, occ, fronts, R, true); const dest = nearestReach(rc, c.at, true); const p = dest && E.pathTo(rc, g.at, dest); if (p && p.length) out.units[g.id] = { k: 'move', path: p }; } }
   // supports: idle units next to an attacked hex help
   for (const u of units) { if (out.units[u.id] && out.units[u.id].k !== 'hold') continue; const atk = Object.entries(out.units).find(([aid, o]) => aid !== u.id && o.k === 'move' && o.path.length === 1 && occ[o.path[0]] && occ[o.path[0]].seat !== seat && hdist(state.units[aid].at, u.at) <= (u.type === 'art' ? 2 : 1)); if (atk) out.units[u.id] = { k: 'support', unit: atk[0] }; }
   // recruitment

@@ -34,6 +34,7 @@ const SPR = {
   art: ['..........', '.www......', 'w.w.wBBBBB', 'wwXwwBBBBo', 'w.w.w.....', '.www......'],
   eng: ['.hhh..', '.hHHH.', '..ss..', '.ccc.e', '.cccse', '.cbc.e', '.ttt.E', '.t.t..', '.t.t..', '.k.k..'],
   gen: ['......hhh...', '......HHH...', '......ss....', '.....cyc....', '....aacaaa.a', '..aaaaaaaaaA', '.naaaaaaaaaA', 'n..aaaaaaa..', '...a.a..a.a.', '...k.k..k.k.'],
+  crew: ['.hhh.', '.ss..', '.ccc.', '.ccs.', '.ttt.', '.k.k.'],
   tree: ['.ooo.', 'oGLGo', 'oGGdo', '.oTo.'],
   pine: ['..o..', '.oLo.', 'oGGdo', 'ooooo', '..T..']
 };
@@ -63,37 +64,82 @@ function buildBase() {
   const g = baseCanvas.getContext('2d'), img = g.createImageData(MAPW, MAPH), D = img.data;
   const season = E.dateOf(V, V.turn).season, grass = SEASON_GRASS[season].map(hex2), winter = season === 'winter';
   const put = (x, y, c) => { if (x < 0 || y < 0 || x >= MAPW || y >= MAPH) return; const i = (y * MAPW + x) * 4; D[i] = c[0]; D[i + 1] = c[1]; D[i + 2] = c[2]; D[i + 3] = 255; };
-  const sea = hex2('#1e2a1e');
   for (let i = 0; i < MAPW * MAPH; i++) { D[i * 4] = 24; D[i * 4 + 1] = 20; D[i * 4 + 2] = 14; D[i * 4 + 3] = 255; }
   const rnd = (x, y, s) => { const n = Math.sin(x * 12.9898 + y * 78.233 + s * 37.719) * 43758.5453; return n - Math.floor(n); };
-  const colorFor = (h, x, y, X, Y) => {
-    const r = rnd(X, Y, 1), t = h.t;
-    if (t === 'water') { if (h.ford) return r < 0.12 ? hex2('#b8b0a0') : r < 0.3 ? hex2('#8ab8ea') : hex2('#5c92d6'); return r < 0.06 ? hex2('#9ac0f0') : r < 0.5 ? hex2(winter ? '#7090b0' : '#3d6fc0') : hex2(winter ? '#6886a6' : '#3a68b8'); }
-    if (t === 'hills') { const shade = y < 9 ? (winter ? '#f0f2f2' : '#a8b860') : y < 15 ? (winter ? '#d8dcdc' : '#8a9a48') : (winter ? '#b8bec0' : '#6e7c38'); return r < 0.05 ? hex2('#5e5a40') : hex2(shade); }
-    if (t === 'woods') return r < 0.5 ? hex2(winter ? '#a8b0aa' : '#4a7a30') : hex2(winter ? '#9aa49e' : '#406e2a');
-    if (h.farm) { if (h.farm.burned > 0) return r < 0.3 ? hex2('#3a2e24') : hex2('#4a3a2c'); return (Math.floor((X + Y * 2) / 2) % 2) ? hex2(winter ? '#d8d2c4' : '#c8a050') : hex2(winter ? '#c8c0b0' : '#a8803e'); }
-    const lev = Math.min(2, Math.floor(r * 3.3)); return r < 0.03 ? hex2(winter ? '#a0a8ac' : '#4e862a') : grass[lev];
-  };
-  for (const k in V.hexes) {
-    const h = V.hexes[k], [x0, y0] = hexXY(k);
-    for (let y = 0; y < HH; y++) for (let x = 0; x < HW; x++) if (MASK[y][x]) put(Math.round(x0) + x, Math.round(y0) + y, colorFor(h, x, y, Math.round(x0) + x, Math.round(y0) + y));
+  // slow rolling light and dark across the grass, so the ground is not the same everywhere
+  const soft = (x, y, sz) => { const i = Math.floor(x / sz), j = Math.floor(y / sz), f = x / sz - i, h = y / sz - j, u = f * f * (3 - 2 * f), v = h * h * (3 - 2 * h); const A = rnd(i, j, 5), B = rnd(i + 1, j, 5), C = rnd(i, j + 1, 5), F = rnd(i + 1, j + 1, 5); return A + (B - A) * u + (C - A) * v + (A - B - C + F) * u * v; };
+  // which hex owns each pixel; then a ragged copy, so fields, woods and hills run into each other instead of stopping at a ruled line
+  PIXHEX = new Int16Array(MAPW * MAPH).fill(-1); KEYS = Object.keys(V.hexes);
+  KEYS.forEach((k, i) => { const [x0, y0] = hexXY(k), X0 = Math.round(x0), Y0 = Math.round(y0); for (let y = 0; y < HH; y++) for (let x = 0; x < HW; x++) if (MASK[y][x] && X0 + x < MAPW && Y0 + y < MAPH) PIXHEX[(Y0 + y) * MAPW + X0 + x] = i; });
+  const hs = KEYS.map(k => V.hexes[k]), rag = new Int16Array(MAPW * MAPH);
+  for (let Y = 0; Y < MAPH; Y++) for (let X = 0; X < MAPW; X++) { const i = Y * MAPW + X, me = PIXHEX[i]; rag[i] = me; if (me < 0) continue; const ox = Math.round((soft(X, Y, 5) - 0.5) * 7 + (rnd(X, Y, 8) - 0.5) * 1.5), oy = Math.round((soft(X + 91, Y + 37, 5) - 0.5) * 7), x = X + ox, y = Y + oy; if (x < 0 || y < 0 || x >= MAPW || y >= MAPH) continue; const o = PIXHEX[y * MAPW + x]; if (o >= 0) rag[i] = o; }
+  const wet = (x, y) => x >= 0 && y >= 0 && x < MAPW && y < MAPH && rag[y * MAPW + x] >= 0 && hs[rag[y * MAPW + x]].t === 'water', dry = (x, y) => x >= 0 && y >= 0 && x < MAPW && y < MAPH && rag[y * MAPW + x] >= 0 && hs[rag[y * MAPW + x]].t !== 'water';
+  const near = (f, x, y, d) => f(x + d, y) || f(x - d, y) || f(x, y + d) || f(x, y - d);
+  const C = { w1: hex2(winter ? '#6f8dac' : '#3d6cbc'), w2: hex2(winter ? '#6684a4' : '#3864b0'), shallow: hex2(winter ? '#a8c0d4' : '#6a9ede'), deep: hex2(winter ? '#5c7a9a' : '#2f579e'), sand: hex2(winter ? '#e6eaea' : season === 'autumn' ? '#c9b878' : '#cdbd7c'), ford: hex2('#8ab8ea'), stone: hex2('#b8b0a0'), wood1: hex2(winter ? '#b4bcb8' : season === 'autumn' ? '#7a7434' : '#4c7c32'), wood2: hex2(winter ? '#a6b0aa' : season === 'autumn' ? '#6c682e' : '#42702c'), tuft: hex2(winter ? '#a8b0b4' : season === 'autumn' ? '#74803a' : '#4e862a'), hill1: hex2(winter ? '#dde2e4' : season === 'autumn' ? '#9c9a4a' : '#7c9a42'), hill2: hex2(winter ? '#cfd6d8' : season === 'autumn' ? '#8e8c42' : '#6f8c3a') };
+  for (let Y = 0; Y < MAPH; Y++) for (let X = 0; X < MAPW; X++) {
+    const i = rag[Y * MAPW + X]; if (i < 0) continue; const h = hs[i], r = rnd(X, Y, 1), n = soft(X, Y, 17); let c;
+    if (h.t === 'water') { if (h.ford) c = r < 0.14 ? C.stone : r < 0.5 ? C.ford : C.shallow; else if (near(dry, X, Y, 1)) c = C.shallow; else if (near(dry, X, Y, 3)) c = r < 0.25 ? C.shallow : C.w1; else c = n > 0.55 ? C.deep : r < 0.5 ? C.w1 : C.w2; }
+    else if (near(wet, X, Y, 1)) c = C.sand;
+    else if (h.t === 'woods') c = r < 0.5 ? C.wood1 : C.wood2;
+    else if (h.t === 'hills') c = r < 0.03 ? C.tuft : n + r * 0.3 > 0.62 ? C.hill1 : C.hill2;
+    else c = r < 0.025 ? C.tuft : grass[Math.max(0, Math.min(2, Math.floor(n * 2.2 + r * 1.1 - 0.15)))];
+    put(X, Y, c);
   }
   g.putImageData(img, 0, 0);
   // roads and railways between neighbouring hexes
   const line = (a, b, col, w) => { const [ax, ay] = hexXY(a), [bx, by] = hexXY(b); pline(g, ax + HW / 2, ay + HH / 2, bx + HW / 2, by + HH / 2, col, w); };
   const drawn = new Set();
-  for (const k in V.hexes) { const h = V.hexes[k]; if (!h.road && !h.town) continue; for (const nb of nbrs(k)) { const o = V.hexes[nb]; if (!o || !(o.road || o.town) || !(h.road || o.road)) continue; const id = k < nb ? k + nb : nb + k; if (drawn.has(id)) continue; drawn.add(id); line(k, nb, winter ? '#b8a888' : '#c8a46a', 3); } }
+  for (const k in V.hexes) { const h = V.hexes[k]; if (!h.road && !h.town) continue; for (const nb of nbrs(k)) { const o = V.hexes[nb]; if (!o || !(o.road || o.town) || !(h.road || o.road)) continue; const id = k < nb ? k + nb : nb + k; if (drawn.has(id)) continue; drawn.add(id); line(k, nb, winter ? '#8e8168' : '#8d6f42', 4); } }
+  drawn.clear();
+  for (const k in V.hexes) { const h = V.hexes[k]; if (!h.road && !h.town) continue; for (const nb of nbrs(k)) { const o = V.hexes[nb]; if (!o || !(o.road || o.town) || !(h.road || o.road)) continue; const id = k < nb ? k + nb : nb + k; if (drawn.has(id)) continue; drawn.add(id); line(k, nb, winter ? '#cbbd9e' : '#cfae76', 2); } }
   for (const k in V.hexes) { const h = V.hexes[k]; if (!h.rail) continue; for (const nb of nbrs(k)) { const o = V.hexes[nb]; if (!o || !o.rail) continue; const id = 'r' + (k < nb ? k + nb : nb + k); if (drawn.has(id)) continue; drawn.add(id); const broken = h.railBroken || o.railBroken; const [ax, ay] = hexXY(k), [bx, by] = hexXY(nb); const L = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / L, uy = (by - ay) / L; for (let s = 0; s < L; s += 3) { const px = ax + HW / 2 + ux * s, py = ay + HH / 2 + uy * s; g.fillStyle = broken ? '#7a3a20' : '#3a2a1a'; g.fillRect(Math.round(px - uy * 2), Math.round(py + ux * 2), 1, 1); g.fillRect(Math.round(px + uy * 2), Math.round(py - ux * 2), 1, 1); if (!broken || s % 6) { g.fillStyle = broken ? '#a05030' : '#6a5a4a'; g.fillRect(Math.round(px), Math.round(py), 1, 1); } } } }
   // bridges, trees, hills, towns, farms
   for (const k in V.hexes) {
     const h = V.hexes[k], [x0, y0] = hexXY(k), cx = Math.round(x0 + HW / 2), cy = Math.round(y0 + HH / 2);
     if (h.t === 'water' && h.bridge) { g.fillStyle = '#3a2412'; g.fillRect(cx - 7, cy - 4, 14, 8); g.fillStyle = '#9a6a3a'; g.fillRect(cx - 6, cy - 3, 12, 6); g.fillStyle = '#7a5028'; for (let i = -5; i < 6; i += 2) g.fillRect(cx + i, cy - 3, 1, 6); }
-    if (h.t === 'woods') { const pal = winter ? { o: '#1e2a1e', G: '#3a5040', L: '#f4f6f6', d: '#2a382c', T: '#4a3420' } : { o: '#10240a', G: '#2e6a1e', L: '#7cc04a', d: '#1e4a14', T: '#5a3a1e' }; const sp = sprite(winter ? 'pine' : 'tree', pal); for (const [dx, dy] of [[-7, -7], [1, -9], [-3, -2], [4, -3], [-8, 2], [1, 3], [6, 2]]) g.drawImage(sp, cx + dx - 2, cy + dy - 2); }
-    if (h.t === 'hills') { g.fillStyle = winter ? '#ffffff' : '#c8d47a'; for (let i = -6; i <= 6; i++) { const yy = cy - 2 - Math.round(Math.sqrt(Math.max(0, 36 - i * i)) * 0.6); g.fillRect(cx + i, yy, 1, 1); } g.fillStyle = winter ? '#9aa0a2' : '#4e5a26'; for (let i = -6; i <= 6; i += 2) { g.fillRect(cx + i, cy + 2 + (i % 4 ? 1 : 0), 1, 2); } }
+    if (h.t === 'woods') {
+      const T = winter ? [{ o: '#1e2a1e', G: '#3a5040', L: '#f4f6f6', d: '#2a382c', T: '#4a3420' }]
+        : season === 'autumn' ? [{ o: '#2a1608', G: '#b05a20', L: '#e09a3a', d: '#7e3c14', T: '#4a3018' }, { o: '#2a1608', G: '#a8852a', L: '#dcc050', d: '#7a5e1c', T: '#4a3018' }, { o: '#14240c', G: '#4a6a22', L: '#86a43e', d: '#304c16', T: '#4a3018' }, { o: '#14240c', G: '#4a6a22', L: '#86a43e', d: '#304c16', T: '#4a3018' }]
+        : [{ o: '#10240a', G: '#2e6a1e', L: '#7cc04a', d: '#1e4a14', T: '#5a3a1e' }, { o: '#10240a', G: '#3a7626', L: '#92cc58', d: '#24541a', T: '#5a3a1e' }, { o: '#0c1e0c', G: '#255a24', L: '#5ea848', d: '#183f16', T: '#5a3a1e' }];
+      let n = 0; for (const [dx, dy] of [[1, -9], [-7, -7], [4, -3], [-3, -2], [-8, 2], [6, 2], [1, 4]]) { const v = rnd(cx, cy, ++n); g.drawImage(sprite(winter || (season !== 'autumn' && v > 0.72) ? 'pine' : 'tree', T[Math.floor(v * 97) % T.length]), cx + dx - 2 + Math.round((v - 0.5) * 2), cy + dy - 2); }
+    }
+    if (h.t === 'hills') { const v = rnd(cx, cy, 3); hump(g, cx - 5, cy - 3, 6, winter, season); if (v > 0.35) hump(g, cx + 6, cy - 4, 5, winter, season); hump(g, cx + 2 + Math.round(v * 2), cy + 5, 7, winter, season); }
+    if (h.farm) drawFarm(g, h, cx, cy, winter, season, rnd(cx, cy, 4));
     if (h.town) drawTown(g, h, cx, cy);
   }
+  buildTerritory();
   // board edge
   g.strokeStyle = '#0c0a06'; g.lineWidth = 1;
+}
+// a rounded rise, lit from the north-west
+function hump(g, cx, cy, r, winter, season) {
+  const c = winter ? ['#ffffff', '#e2e8ea', '#a4b0b8'] : season === 'autumn' ? ['#c8bc62', '#a09848', '#6c6830'] : ['#b4cc68', '#86a648', '#56742c'];
+  for (let x = -r; x <= r; x++) { const top = Math.round(Math.sqrt(r * r - x * x) * 0.85); if (top < 1) continue; for (let y = -top; y <= 0; y++) { g.fillStyle = y === -top ? (x > r * 0.45 ? c[2] : c[0]) : x + (y + top) * 0.4 > r * 0.42 ? c[2] : x - y * 0.2 < -r * 0.15 ? c[0] : c[1]; g.fillRect(cx + x, cy + y, 1, 1); } }
+}
+// ploughed plots with a hedge between them, and a barn
+function drawFarm(g, h, cx, cy, winter, season, v) {
+  const burnt = h.farm.burned > 0, plot = (x, y, w, hh, a, b, across) => { g.fillStyle = burnt ? '#2a2018' : winter ? '#b0a894' : '#6a7a30'; g.fillRect(cx + x - 1, cy + y - 1, w + 2, hh + 2); for (let i = 0; i < w; i++) for (let j = 0; j < hh; j++) { g.fillStyle = (across ? j : i) % 2 ? a : b; g.fillRect(cx + x + i, cy + y + j, 1, 1); } };
+  const crops = burnt ? [['#3a2e24', '#4a3a2c'], ['#33281f', '#44352a']] : winter ? [['#dcd8cc', '#c6bfae'], ['#e6e6e2', '#d0ccc0']] : season === 'spring' ? [['#8a6038', '#74502e'], ['#8cba4c', '#74a23c']] : season === 'summer' ? [['#e0c056', '#c8a440'], ['#a8c450', '#8eac40']] : [['#d0a44a', '#b48838'], ['#9a7040', '#80592f']];
+  const f = v > 0.5 ? 1 : 0; plot(-8, -5, 8, 6, ...crops[f], v > 0.3); plot(2, -5, 7, 9, ...crops[1 - f], v < 0.6); plot(-8, 3, 8, 5, ...crops[1 - f], v > 0.6);
+  if (h.town) return; const bx = cx + 3, by = cy + 5; g.fillStyle = '#17110a'; g.fillRect(bx - 1, by - 1, 6, 6); g.fillStyle = burnt ? '#2e241c' : '#9a3a2a'; g.fillRect(bx, by, 4, 2); g.fillStyle = burnt ? '#1e1812' : '#c86a4a'; g.fillRect(bx, by + 2, 4, 2);
+}
+/* ---------------- who holds the country: a coloured border round the land nearest each army's towns ---------------- */
+let PIXHEX = null, KEYS = [], terrCanvas = null, reachCanvas = null;
+function regionEdges(set, depth, paint) { // walk the pixels just inside the edge of a set of hexes
+  for (let Y = 0; Y < MAPH; Y++) for (let X = 0; X < MAPW; X++) { const i = PIXHEX[Y * MAPW + X]; if (i < 0 || set[i] === undefined) continue; let d = 0; for (let n = 1; n <= depth && !d; n++) for (const [dx, dy] of [[n, 0], [-n, 0], [0, n], [0, -n]]) { const x = X + dx, y = Y + dy, o = x < 0 || y < 0 || x >= MAPW || y >= MAPH ? -1 : PIXHEX[y * MAPW + x]; if (o < 0 || set[o] !== set[i]) { d = n; break; } } if (d) paint(X, Y, set[i], d); }
+}
+function buildTerritory() {
+  const towns = KEYS.filter(k => V.hexes[k].town), own = {};
+  KEYS.forEach((k, i) => { let best = null, bd = 5; for (const t of towns) { const d = hdist(t, k); if (d < bd) { bd = d; best = t; } } const o = best && V.hexes[best].town.owner; if (best && o !== E.NEUTRAL) own[i] = o; });
+  terrCanvas = document.createElement('canvas'); terrCanvas.width = MAPW; terrCanvas.height = MAPH; const g = terrCanvas.getContext('2d');
+  regionEdges(own, 2, (X, Y, o, d) => { g.globalAlpha = d === 1 ? 0.95 : 0.4; g.fillStyle = FLAGC(o); g.fillRect(X, Y, 1, 1); });
+}
+function buildReach() {
+  reachCanvas = null; if (!sel || !reachCache || !PIXHEX) return; const occ = occupancy(), set = {}, idx = {}; KEYS.forEach((k, i) => { idx[k] = i; });
+  for (const k in reachCache.best) if (k !== sel.at) set[idx[k]] = occ[k] && occ[k].seat !== V.me ? 2 : 1; set[idx[sel.at]] = 1;
+  reachCanvas = document.createElement('canvas'); reachCanvas.width = MAPW; reachCanvas.height = MAPH; const g = reachCanvas.getContext('2d');
+  for (const i in set) { const [x0, y0] = hexXY(KEYS[i]); g.fillStyle = set[i] === 2 ? 'rgba(220,50,30,0.34)' : 'rgba(255,252,225,0.26)'; fillHex(g, x0, y0); }
+  regionEdges(set, 1, (X, Y, o) => { g.fillStyle = o === 2 ? '#ff5a3c' : '#fff6c8'; g.fillRect(X, Y, 1, 1); });
 }
 function pline(g, x0, y0, x1, y1, col, w) {
   g.fillStyle = col; const L = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.round(L));
@@ -137,20 +183,21 @@ function drawFrame(now) {
   // fog of war
   g.fillStyle = 'rgba(16,12,8,0.42)';
   for (const k in V.hexes) if (!vis.has(k)) { const [x0, y0] = hexXY(k); fillHex(g, x0, y0); }
+  if (terrCanvas) g.drawImage(terrCanvas, 0, 0);
+  if (!anim) drawLife(g, vis, now / 1000);
   // entrenchments
   for (const k in V.hexes) { const h = V.hexes[k]; if (!h.ent) continue; const [x0, y0] = hexXY(k); g.fillStyle = '#5a3e22'; for (let i = 0; i < h.ent; i++) g.fillRect(Math.round(x0 + 4), Math.round(y0 + 18 - i * 2), HW - 8, 1); }
   // weather
   drawWeather(g, now / 1000);
   // reachable hexes for the selected unit
   if (sel && reachCache && !anim && !mode) {
-    const occ = occupancy();
-    for (const k in reachCache.best) { if (k === sel.at) continue; const [x0, y0] = hexXY(k); const o = occ[k]; g.fillStyle = o && o.seat !== V.me ? 'rgba(220,50,30,0.38)' : 'rgba(255,230,120,0.28)'; fillHex(g, x0, y0); }
+    if (reachCanvas) g.drawImage(reachCanvas, 0, 0);
   }
   if (mode && modeData && modeData.targets) for (const k of modeData.targets) { const [x0, y0] = hexXY(k); g.fillStyle = mode === 'support' ? 'rgba(80,200,255,0.35)' : mode === 'bombard' ? 'rgba(255,120,40,0.4)' : 'rgba(120,255,160,0.35)'; fillHex(g, x0, y0); }
   // order arrows
   for (const id in orders.units) { const u = V.units[id], o = orders.units[id]; if (!u) continue; drawOrder(g, u, o); }
   // units (or the replay)
-  if (anim) drawReplay(g, now / 1000); else for (const id in V.units) drawUnit(g, V.units[id], null, now / 1000);
+  if (anim) drawReplay(g, now / 1000); else for (const u of Object.values(V.units).sort((a, b) => P(a.at)[1] - P(b.at)[1])) drawUnit(g, u, null, now / 1000);
   // watchtowers stand at the edge of their hex, above any troops there
   for (const k in V.hexes) { const h = V.hexes[k]; if (!h.tower) continue; const [x0, y0] = hexXY(k); drawTower(g, h, Math.round(x0 + HW / 2), Math.round(y0 + HH / 2)); }
   // recruits ordered
@@ -166,9 +213,29 @@ function drawFrame(now) {
   // strength plates in screen resolution
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (!anim) for (const id in V.units) { const u = V.units[id]; const [x0, y0] = hexXY(u.at); const [sx, sy] = toScreen(x0 + HW / 2, y0 + HH - 3); plate(sx, sy, u.str, u.seat); if (hungerSet.has(id)) hungerMark(sx + 10, sy - 2); }
+  if (!anim) drawOddsBadges();
   if (anim) { const t = (now / 1000 - anim.t0); for (const f of anim.flashes) if (t >= f.t && t < f.t + 1.4) { const [x0, y0] = hexXY(f.hex); const [sx, sy] = toScreen(x0 + HW / 2, y0 - 2); ctx.font = `bold ${Math.max(11, 4 * view.z)}px Georgia, serif`; ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = '#17110a'; ctx.strokeText(f.label, sx, sy - (t - f.t) * 10); ctx.fillStyle = f.col; ctx.fillText(f.label, sx, sy - (t - f.t) * 10); } }
   if (view.z >= 3) for (const k in V.hexes) { const h = V.hexes[k]; if (!h.town) continue; const [x0, y0] = hexXY(k); const [sx, sy] = toScreen(x0 + HW / 2, y0 + HH + 1); ctx.font = `${Math.round(view.z * 3.4)}px "IM Fell English", Georgia, serif`; ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(20,14,8,0.85)'; ctx.strokeText(h.town.name, sx, sy + 6); ctx.fillStyle = h.town.kind === 'city' ? '#ffe9a8' : '#f2e7c9'; ctx.fillText(h.town.name, sx, sy + 6); }
 }
+// small signs of life where your scouts can see: light on the water, smoke from the chimneys
+function drawLife(g, vis, t) {
+  for (const k of vis) { const h = V.hexes[k]; if (!h) continue; const [x0, y0] = hexXY(k), n = Math.abs(Math.round(x0 * 7 + y0 * 13));
+    if (h.t === 'water' && !h.bridge) { g.fillStyle = 'rgba(225,240,255,0.8)'; for (let i = 0; i < 3; i++) { const c = Math.floor(t * 0.7 + (n % 10) / 10 + i / 3), px = 4 + (n + c * 17 + i * 29) % 13, py = 6 + (n * 3 + c * 11 + i * 41) % 12; if (((t * 0.7 + (n % 10) / 10 + i / 3) % 1) < 0.5) g.fillRect(Math.round(x0) + px, Math.round(y0) + py, 2, 1); } }
+    else if (h.town && h.town.kind !== 'hq') for (let i = 0; i < 3; i++) { const a = (t * 0.35 + i / 3 + (n % 7) / 7) % 1; g.fillStyle = `rgba(236,232,222,${(0.55 * (1 - a)).toFixed(2)})`; g.fillRect(Math.round(x0 + 7 + a * 4 + Math.sin(a * 6 + n) * 1), Math.round(y0 + 7 - a * 10), a > 0.5 ? 2 : 1, a > 0.5 ? 2 : 1); } }
+}
+/* ---------------- the odds of an attack, as far as you can see ---------------- */
+const oddsCol = r => r >= 1.3 ? '#3f8f3a' : r >= 0.95 ? '#c08a1e' : '#b8322a';
+let oddsMap = {};
+function refreshOdds() {
+  oddsMap = {}; if (!V || V.over) return; const occ = occupancy();
+  if (sel && reachCache && sel.type !== 'art') { for (const k in reachCache.best) if (occ[k] && occ[k].seat !== V.me && !mode) { const path = E.pathTo(reachCache, sel.at, k); const o = path && E.odds(V, { ...orders.units, [sel.id]: { k: 'move', path } }, V.me, k); if (o) oddsMap[k] = o; } }
+  else for (const id in orders.units) { const o = orders.units[id]; if (o.k !== 'move') continue; const k = o.path[o.path.length - 1]; if (oddsMap[k] || !occ[k] || occ[k].seat === V.me) continue; const x = E.odds(V, orders.units, V.me, k); if (x) oddsMap[k] = x; }
+}
+function drawOddsBadges() {
+  for (const k in oddsMap) { const o = oddsMap[k], [x0, y0] = hexXY(k), [sx, sy] = toScreen(x0 + HW / 2, y0 + 1), text = o.r >= 9.95 ? '10:1' : o.r.toFixed(1) + ':1'; ctx.font = 'bold 12px Georgia, serif'; const w = Math.ceil(ctx.measureText(text).width) + 8; ctx.fillStyle = '#17110a'; ctx.fillRect(Math.round(sx - w / 2) - 1, Math.round(sy) - 9, w + 2, 18); ctx.fillStyle = oddsCol(o.r); ctx.fillRect(Math.round(sx - w / 2), Math.round(sy) - 8, w, 16); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, Math.round(sx), Math.round(sy) + 0.5); ctx.textBaseline = 'alphabetic'; }
+}
+const span = ([a, b]) => a === b ? String(a) : `${a}–${b}`;
+function oddsText(o) { return `${o.r.toFixed(1)} to 1: ${{ destroy: 'they should be destroyed', maybe: 'they fall back, or are destroyed', back: 'they should fall back', held: 'they should hold' }[o.result]}. They lose ${span(o.theirs)}, you lose ${span(o.ours)}`; }
 function toScreen(x, y) { const dpr = window.devicePixelRatio || 1; return [(x - view.x) * view.z + canvas.width / dpr / 2, (y - view.y) * view.z + canvas.height / dpr / 2]; }
 function fromScreen(sx, sy) { const dpr = window.devicePixelRatio || 1; return [(sx - canvas.width / dpr / 2) / view.z + view.x, (sy - canvas.height / dpr / 2) / view.z + view.y]; }
 function plate(sx, sy, str, seat) {
@@ -178,11 +245,14 @@ function plate(sx, sy, str, seat) {
 function hungerMark(sx, sy) { ctx.fillStyle = '#17110a'; ctx.fillRect(Math.round(sx) - 1, Math.round(sy) - 1, 9, 13); ctx.fillStyle = '#d8402c'; ctx.fillRect(Math.round(sx), Math.round(sy), 7, 11); ctx.fillStyle = '#fff'; ctx.font = 'bold 10px Georgia, serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('!', Math.round(sx + 3.5), Math.round(sy + 6)); ctx.textBaseline = 'alphabetic'; }
 function fillHex(g, x0, y0) { x0 = Math.round(x0); y0 = Math.round(y0); for (let y = 0; y < HH; y++) { let a = -1, b = -1; for (let x = 0; x < HW; x++) if (MASK[y][x]) { if (a < 0) a = x; b = x; } if (a >= 0) g.fillRect(x0 + a, y0 + y, b - a + 1, 1); } }
 function outlineHex(g, x0, y0, col) { x0 = Math.round(x0); y0 = Math.round(y0); g.fillStyle = col; for (let y = 0; y < HH; y++) for (let x = 0; x < HW; x++) { if (!MASK[y][x]) continue; const edge = y === 0 || y === HH - 1 || x === 0 || x === HW - 1 || !MASK[y - 1][x] || !MASK[y + 1][x] || !MASK[y][x - 1] || !MASK[y][x + 1]; if (edge) g.fillRect(x0 + x, y0 + y, 1, 1); } }
-function blitUnit(g, type, seat, cx, cy, flip, t, str) {
+function blitUnit(g, type, seat, cx, cy, flip, t, str, walking) {
   const pal = unitPal(seat), sp = sprite(type, pal);
-  const figs = type === 'inf' ? [[-5, 1], [0, -1], [5, 1]] : type === 'eng' ? [[-3, 0], [3, 1]] : type === 'art' ? [[0, 0]] : [[0, 0]];
-  for (const [dx, dy] of figs) { const bob = Math.floor(t * 2 + dx) % 2 === 0 ? 0 : 0; g.save(); g.translate(Math.round(cx + dx), Math.round(cy + dy + bob)); if (flip) g.scale(-1, 1); g.drawImage(sp, -Math.floor(sp.width / 2), -sp.height + 4); g.restore(); }
-  if (type === 'art') { g.fillStyle = pal.c; g.fillRect(Math.round(cx - 7), Math.round(cy - 4), 2, 3); g.fillStyle = '#eab88e'; g.fillRect(Math.round(cx - 7), Math.round(cy - 5), 2, 1); }
+  // the ranks thin as a unit is worn down: full strength, worn (6 or less), nearly spent (3 or less)
+  const n = str === undefined || str > 6 ? 3 : str > 3 ? 2 : 1;
+  const figs = type === 'inf' ? [[[0, 0]], [[-3, 0], [3, 1]], [[-5, 1], [0, -1], [5, 1]]][n - 1] : type === 'eng' ? (n > 1 ? [[-3, 0], [3, 1]] : [[0, 0]]) : type === 'cav' && n === 3 ? [[-2, -3], [2, 1]] : [[0, 0]];
+  g.fillStyle = 'rgba(16,10,4,0.32)'; const sw = figs.length > 1 ? 9 : 6; g.fillRect(Math.round(cx - sw), Math.round(cy + 3), sw * 2, 2); g.fillRect(Math.round(cx - sw + 2), Math.round(cy + 5), sw * 2 - 4, 1);
+  if (type === 'art' && n > 1) for (const dx of n === 3 ? [-7, 7] : [-7]) { const crew = sprite('crew', pal); g.drawImage(crew, Math.round(cx + dx - 3), Math.round(cy - crew.height + 3)); }
+  figs.forEach(([dx, dy], i) => { const bob = walking && Math.floor(t * 7 + i) % 2 ? 1 : 0; g.save(); g.translate(Math.round(cx + dx), Math.round(cy + dy - bob)); if (flip) g.scale(-1, 1); g.drawImage(sp, -Math.floor(sp.width / 2), -sp.height + 4); g.restore(); });
   if (type === 'gen') { g.fillStyle = '#3a2412'; g.fillRect(Math.round(cx + 4), Math.round(cy - 13), 1, 9); g.fillStyle = FLAGC(seat); g.fillRect(Math.round(cx + 5), Math.round(cy - 13), 5, 3); }
 }
 function drawUnit(g, u, at, t) {
@@ -258,7 +328,7 @@ function drawReplay(g, now) {
     const [ax, ay] = hexXY(m.path[i]), [bx, by] = hexXY(m.path[Math.min(m.path.length - 1, i + 1)]);
     const u = V.units[m.u] || { seat: m.seat, type: m.type, at: m.path[m.path.length - 1] };
     const x = ax + (bx - ax) * f, y = ay + (by - ay) * f;
-    blitUnit(g, u.type, u.seat, x + HW / 2, y + HH / 2 + 3, bx < ax, now);
+    blitUnit(g, u.type, u.seat, x + HW / 2, y + HH / 2 + 3, bx < ax, now, u.str, k < 1);
   }
   for (const f of anim.flashes) if (t >= f.t && t < f.t + 0.6 && f.boom) { const [x0, y0] = hexXY(f.hex), cx = x0 + HW / 2, cy = y0 + HH / 2; const r = 3 + (t - f.t) * 14; g.fillStyle = 'rgba(255,220,120,' + (1 - (t - f.t) / 0.6) + ')'; g.fillRect(Math.round(cx - r / 2), Math.round(cy - 1), Math.round(r), 2); g.fillRect(Math.round(cx - 1), Math.round(cy - r / 2), 2, Math.round(r)); g.fillStyle = 'rgba(240,240,232,' + 0.7 * (1 - (t - f.t) / 0.6) + ')'; g.fillRect(Math.round(cx - r / 3), Math.round(cy - r / 3 - 3), Math.round(r / 1.5), Math.round(r / 2)); }
 }
@@ -277,7 +347,7 @@ function bindInput() {
   const up = e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; if (drag && !drag.moved && ptrs.size === 0) { const r = canvas.getBoundingClientRect(); const [mx, my] = fromScreen(e.clientX - r.left, e.clientY - r.top); const k = pixToHex(mx, my); if (k) tapHex(k); } if (ptrs.size === 0) drag = null; };
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); drag = null; pinch = null; });
   canvas.addEventListener('wheel', e => { e.preventDefault(); setZoom(view.z * (e.deltaY < 0 ? 1.25 : 0.8), false); }, { passive: false });
-  window.addEventListener('keydown', e => { if (e.target.tagName === 'INPUT') return; if (e.key === 'Escape') { cancelMode(); select(null); } if (e.key === '+' || e.key === '=') setZoom(view.z * 1.25); if (e.key === '-') setZoom(view.z * 0.8); });
+  window.addEventListener('keydown', e => { if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return; if (e.key === 'n' || e.key === 'N') nextIdle(); if (e.key === 'Escape') { cancelMode(); select(null); } if (e.key === '+' || e.key === '=') setZoom(view.z * 1.25); if (e.key === '-') setZoom(view.z * 0.8); });
 }
 function setZoom(z, free) { view.z = Math.max(1, Math.min(6, free ? z : Math.round(z * 2) / 2)); clampView(); }
 function clampView() { view.x = Math.max(0, Math.min(MAPW, view.x)); view.y = Math.max(0, Math.min(MAPH, view.y)); }
@@ -292,7 +362,7 @@ function tapHex(k) {
   if (mode) { finishMode(k); return; }
   const mine = myUnit(k), h = V.hexes[k];
   if (sel && reachCache && k !== sel.at && reachCache.best[k] !== undefined && !(mine && mine.id !== sel.id)) {
-    const path = E.pathTo(reachCache, sel.at, k); if (path && path.length) { const prev = orders.units[sel.id]; orders.units[sel.id] = { k: 'move', path, ...(prev && prev.k === 'move' && prev.detach ? { detach: prev.detach } : {}) }; changed(); select(null); return; }
+    const path = E.pathTo(reachCache, sel.at, k); if (path && path.length) { const prev = orders.units[sel.id]; orders.units[sel.id] = { k: 'move', path, ...(prev && prev.k === 'move' && prev.detach ? { detach: prev.detach } : {}) }; changed(); select(null); const od = oddsMap[k]; if (od) say(`${hexLabel(k)}: ${oddsText(od)}, if they stay put and nobody backs them.`, 7000); return; }
   }
   if (mine) { select(mine); return; }
   if (h.town && h.town.owner === V.me && !occupancy()[k]) { select(null); openRecruit(k); return; }
@@ -301,6 +371,7 @@ function tapHex(k) {
 function select(u) {
   sel = u; reachCache = null; closeRecruit();
   if (u) { reachCache = E.reach(V, u, occupancy(), V.weather.fronts); }
+  buildReach(); refreshOdds();
   renderUnitPanel();
 }
 function startMode(m) {
@@ -326,7 +397,11 @@ function chooseSupportFor(u, k) {
   showModal(box);
 }
 function setOrder(k) { if (!sel) return; if (k === 'clear') delete orders.units[sel.id]; else orders.units[sel.id] = { k }; changed(); select(null); }
-function changed() { dirty = true; saveDraft(); renderSide(); }
+function changed() { dirty = true; saveDraft(); refreshOdds(); renderSide(); }
+function say(t, ms) { setStatus(t); clearTimeout(toastT); toastT = setTimeout(() => setStatus(''), ms); }
+// units still waiting for an order, nearest the Capital first
+function idleUnits() { return Object.values(V.units).filter(u => u.seat === V.me && !orders.units[u.id]).sort((a, b) => hdist(a.at, V.center) - hdist(b.at, V.center) || (a.id < b.id ? -1 : 1)); }
+function nextIdle() { const L = idleUnits(); if (!L.length) return; const i = sel ? L.findIndex(u => u.id === sel.id) : -1, u = L[(i + 1) % L.length]; cancelMode(); select(u); centerOn(u.at); }
 let dirty = false;
 // unsent orders are kept in the browser, one draft per war (every war, solo or not, has its own id)
 const draftKey = () => 'tlc-draft-' + (V.id || 'local') + '-' + V.me + '-' + V.turn;
@@ -349,7 +424,7 @@ function renderUnitPanel() {
   const w = E.weatherAt(V.weather.fronts, u.at);
   p.append(el('div', { class: 'uhead' }, el('b', {}, T.name), ` · strength ${u.str}/10 · ${terr}${h.ent ? ` · dug in ${h.ent}` : ''} · ${E.WEATHER[w].name}`),
     el('div', { class: 'small' }, `Moves ${T.mp} · attack ${T.atk} · defence ${T.def}${T.bombard ? ` · shells ${T.bombard} at 2 hexes` : ''}${u.str < 4 ? ' · shaken' : ''}`),
-    el('div', { class: 'small hint' }, 'Tap a lit hex to march there; a red hex is an attack.'),
+    el('div', { class: 'small hint' }, Object.keys(oddsMap).length ? 'Tap a lit hex to march there; a red hex is an attack. The tag on it is your odds.' : 'Tap a lit hex to march there; a red hex is an attack.'),
     ...(u.type === 'eng' && o && o.k === 'tower' ? [el('div', { class: 'small hint' }, `A watchtower sees ${E.TOWER.sight} hexes (${E.TOWER.sight + 1} from a hill, ${E.TOWER.fogSight} in fog) and spots troops in woods ${E.TOWER.woodsSpot} hexes off. Any other army ending its month on it burns it, unless you grant them passage; guns can shell it down. You have ${E.towersOf(V, V.me).length} of ${E.TOWER.max}.`)] : []));
   const row = el('div', { class: 'row wrap' });
   const b = (label, fn, on) => row.append(el('button', { class: on ? 'on' : '', onclick: fn }, label));
@@ -362,6 +437,7 @@ function renderUnitPanel() {
   const partner = u.type !== 'gen' && u.str < 10 && nbrs(u.at).some(x => { const v = occupancy()[x]; return v && v.seat === V.me && v.type === u.type && v.str < 10; });
   if (partner) b('Merge…', () => startMode('merge'), o && o.k === 'merge');
   if (o) b('Clear order', () => setOrder('clear'));
+  if (!V.over && idleUnits().some(x => x.id !== u.id)) b('Next unit ›', nextIdle);
   b('Close', () => select(null));
   p.append(row);
   // leaving a detachment behind on the march
@@ -485,9 +561,10 @@ function renderSide() {
     const mine = Object.values(V.units).filter(u => u.seat === V.me);
     const n = Object.keys(orders.units).filter(id => V.units[id]).length;
     body.append(el('p', { class: 'small' }, `${n} of ${mine.length} units have orders; the rest hold their ground (infantry holding in the open dig a shallow trench). ${orders.recruit.length ? orders.recruit.length + ' new unit' + (orders.recruit.length > 1 ? 's' : '') + ' ordered.' : 'Tap one of your towns to raise troops.'}`));
+    if (!V.over && idleUnits().length) body.append(el('button', { class: 'ghost', style: 'width:100%', onclick: nextIdle }, `Next unit without orders (${idleUnits().length})`));
     const sb = supplyBox(true); if (sb) body.append(sb);
     const list = el('div', { class: 'olist' });
-    for (const u of mine.sort((a, b) => a.type.localeCompare(b.type))) { const o = orders.units[u.id]; list.append(el('div', { class: 'oline', onclick: () => { select(u); centerOn(u.at); } }, el('span', { class: 'sw', style: `--c:${E.COLORS[V.me].ui}` }), `${E.UNIT[u.type].name} (${u.str}) ${V.hexes[u.at].town ? 'at ' : ''}${hexLabel(u.at)}: `, el('i', {}, describeOrder(o, u)), hungerSet.has(u.id) ? el('b', { class: 'hungry' }, ' · out of supply') : '')); }
+    for (const u of mine.sort((a, b) => a.type.localeCompare(b.type))) { const o = orders.units[u.id]; list.append(el('div', { class: 'oline', onclick: () => { select(u); centerOn(u.at); } }, el('span', { class: 'sw', style: `--c:${E.COLORS[V.me].ui}` }), `${E.UNIT[u.type].name} (${u.str}) ${V.hexes[u.at].town ? 'at ' : ''}${hexLabel(u.at)}: `, el('i', {}, describeOrder(o, u)), hungerSet.has(u.id) ? el('b', { class: 'hungry' }, ' · out of supply') : '', attackLine(o))); }
     body.append(list);
     if (!V.over) body.append(el('div', { class: 'submit' },
       el('button', { class: 'primary', onclick: submit }, V.deadline ? (V.myOrders && !dirty ? 'Orders sent ✓ — send again' : 'Send my orders') : 'Fight the month'),
@@ -614,8 +691,9 @@ function dealComposer(o, idx) {
 }
 const RULES = `
 <p><b>Every month</b> all generals give orders in secret. When the turn resolves, everything happens at once: marches, then shelling, then battles.</p>
-<p><b>Marching.</b> Tap a unit, then a lit hex. Roads and railways are fast, woods and hills slow, rivers only cross at bridges and fords. Coming next to an enemy stops a march.</p>
-<p><b>Attacking.</b> March into a red hex. Attack and defence add up: <i>woods ×1.3, hills ×1.35, towns ×1.4, headquarters and the Capital ×1.6</i>, plus forts and earthworks. A big enough win drives the defenders back; a surrounded unit is badly hurt.</p>
+<p><b>The map.</b> A coloured line runs round the land nearest each army's towns. Units show fewer men as they are worn down.</p>
+<p><b>Marching.</b> Tap a unit, then a lit hex. Roads and railways are fast, woods and hills slow, rivers only cross at bridges and fords. Coming next to an enemy stops a march, unless that enemy is the one you are attacking.</p>
+<p><b>Attacking.</b> March into a red hex. The tag on it shows your odds, counting every attack and support you have ordered: 1.3:1 or better drives the defenders back. It cannot know if they will move, or if someone will back them. Attack and defence add up: <i>woods ×1.3, hills ×1.35, towns ×1.4, headquarters and the Capital ×1.6</i>, plus forts and earthworks. A big enough win drives the defenders back; a surrounded unit is badly hurt.</p>
 <p><b>Support.</b> Tap Support…, then tap a unit next to yours (guns: within 2) — your own or another army's. You add to that unit's attack wherever it attacks, or to its defence if it is attacked, as long as you are still next to it when it fights. Being attacked yourself cancels your support. This is how alliances fight together — and how they break: back the defender instead of the ally who asked.</p>
 <p><b>Recruits and supply.</b> Towns give recruits and supply; farms and railways add supply. Every unit eats supply each month. Units more than four hexes from your towns, and off your railways, are out of supply and lose men — twice as fast in snow. Units in supply that did not fight regain strength each month (1 supply in a town, 2 in the field). Your army can be no larger than your towns allow: 4, plus 1 per town, 4 for headquarters and 3 for the Capital.</p>
 <p><b>Weather</b> drifts across the map in fronts. Rain makes mud, floods fords and keeps guns to the roads. Fog blinds scouts and artillery. Heat wears out long marches. The forecast for next month is usually right; the one after is often wrong.</p>
@@ -623,7 +701,8 @@ const RULES = `
 <p><b>Cavalry</b> raid railways and farms. <b>Engineers</b> dig earthworks, fortify towns, bridge rivers, mend railways and build <b>watchtowers</b> (3 supply, outside towns, 4 per army): a tower sees 3 hexes (4 from a hill, 2 in fog), spots troops in woods 2 hexes off and reports troops coming into view. Another army ending its month on it burns it, unless you grant them passage; guns can shell it down. A <b>general</b> makes the units around him fight 15% better.</p>
 <p><b>Merging and garrisons.</b> Two weak units of the same kind standing side by side can merge: tap one, press Merge…, then tap the other (up to strength 10). To leave a garrison, give a unit a march, tap it again and choose how many men stay behind.</p>
 <p><b>Allies.</b> Free passage lets an ally's troops march through your lines and stand in your towns, but never take them. Guns fire at a <i>hex</i>, not a unit: if an ally moves into the hex you are shelling, they get hit (the dispatch says <i>Friendly fire!</i>). Tell your allies where you are shelling — tap any hex to see its number, e.g. <i>Hex 1,-1</i>.</p>
-<p><b>Hunger.</b> The Orders tab warns before you send orders if your supply will not cover upkeep, or if a unit will end the month out of supply (marked ! on the map).</p>`;
+<p><b>Hunger.</b> The Orders tab warns before you send orders if your supply will not cover upkeep, or if a unit will end the month out of supply (marked ! on the map).</p>
+<p><i>Designed and built by Claude (Anthropic) with Dave.</i></p>`;
 function supportPlan(u, o) {
   const t = V.units[o.unit]; if (!t) return { text: 'back a unit you can no longer see' };
   const range = u.type === 'art' ? 2 : 1, name = `${t.seat === V.me ? 'my' : seatName(t.seat) + '\'s'} ${E.UNIT[t.type].name.toLowerCase()}`;
@@ -638,6 +717,7 @@ function supportPlan(u, o) {
   return { text: `back ${name} ${V.hexes[t.at].town ? 'at ' : ''}${hexLabel(t.at)} in any attack it makes, or its defence` };
 }
 function describeOrder(o, u) { if (!o) return 'hold'; if (o.k === 'support' && o.unit && u) { const s = supportPlan(u, o); return s.text + (s.warn ? ` — ⚠ ${s.warn}` : ''); } if (o.k === 'merge') { const t = V.units[o.into]; return t ? `merge into the ${E.UNIT[t.type].name.toLowerCase()} ${V.hexes[t.at].town ? 'at ' : ''}${hexLabel(t.at)} (${t.str})` : 'merge'; } if (o.k === 'move' && o.detach) return describeOrder({ k: 'move', path: o.path }) + `, leaving ${o.detach} behind`; if (o.k === 'move') { const last = o.path[o.path.length - 1], occ = occupancy()[last], where = hexLabel(last), town = !!V.hexes[last].town; return occ && occ.seat !== V.me ? `attack ${town ? '' : 'the enemy '}${where}` : town ? `march to ${where}` : `march ${where}`; } if (o.k === 'support') return `support ${o.for === V.me ? 'my army' : seatName(o.for)} ${V.hexes[o.hex].town ? 'at ' : ''}${hexLabel(o.hex)}`; if (o.k === 'bombard') return `shell the enemy ${V.hexes[o.hex].town ? 'at ' : ''}${hexLabel(o.hex)}`; if (o.k === 'bridge') return 'build a bridge'; return { hold: 'hold', raid: 'raid', dig: 'dig earthworks', fortify: 'fortify the town', repair: 'repair the railway', tower: 'build a watchtower' }[o.k] || o.k; }
+function attackLine(o) { if (!o || o.k !== 'move') return null; const k = o.path[o.path.length - 1], t = occupancy()[k]; if (!t || t.seat === V.me) return null; const x = E.odds(V, orders.units, V.me, k); const n = Object.values(orders.units).filter(q => q.k === 'move' && q.path[q.path.length - 1] === k).length; return x ? el('div', { class: 'odds', style: `--o:${oddsCol(x.r)}` }, (n > 1 ? 'Together ' : '') + oddsText(x)) : null; }
 function hexLabel(k) { const h = V.hexes[k]; if (h.town) return h.town.name; let best = null, bd = 99; for (const x in V.hexes) if (V.hexes[x].town) { const d = hdist(x, k); if (d < bd) { bd = d; best = x; } } return `near ${V.hexes[best].town.name}`; }
 function centerOn(k) { const [x, y] = hexXY(k); view.x = x + HW / 2; view.y = y + HH / 2; }
 function renderOver() {
@@ -682,7 +762,7 @@ function applyView(nv) {
   if (newTurn) { const draft = loadDraft(); orders = draft || V.myOrders ? sanitize(draft || JSON.parse(JSON.stringify(V.myOrders))) : { units: {}, recruit: [], diplo: null }; }
   // drop orders for units that no longer exist
   for (const id in orders.units) if (!V.units[id]) delete orders.units[id];
-  sel = null; reachCache = null;
+  sel = null; reachCache = null; reachCanvas = null; refreshOdds();
   renderSide(); renderUnitPanel();
 }
 async function poll() {
